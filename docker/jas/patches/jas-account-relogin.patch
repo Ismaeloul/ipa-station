@@ -1,0 +1,280 @@
+diff --git a/src/app/mod.rs b/src/app/mod.rs
+index 30ab37c..b1950bc 100644
+--- a/src/app/mod.rs
++++ b/src/app/mod.rs
+@@ -335,18 +335,56 @@ pub async fn list_accounts() -> Result<Vec<AccountInfo>, ServerFnError> {
+ pub async fn begin_login(
+     apple_id: String,
+     password: String,
++) -> Result<(String, bool), ServerFnError> {
++    use crate::server::state::AppState;
++    use leptos::prelude::use_context;
++
++    let state = use_context::<AppState>().ok_or_else(|| ServerFnError::new("No state"))?;
++    start_login(state, apple_id, password, None).await
++}
++
++/// Sign in again on an account that is already stored, e.g. after Apple
++/// expired its session. Same flow as `begin_login` (2FA included, finished
++/// with `complete_login`), but the Apple ID is the stored one and the only
++/// thing replaced at the end is the session: the row, its team and the apps
++/// linked to it stay as they are. Returns (session_key, needs_2fa).
++#[server]
++pub async fn relogin_account(
++    account_id: String,
++    password: String,
++) -> Result<(String, bool), ServerFnError> {
++    use crate::server::{db, state::AppState};
++    use leptos::prelude::use_context;
++
++    let state = use_context::<AppState>().ok_or_else(|| ServerFnError::new("No state"))?;
++
++    let row = db::list_accounts(&state.db)
++        .await
++        .map_err(|e| ServerFnError::new(e.to_string()))?
++        .into_iter()
++        .find(|r| r.id == account_id)
++        .ok_or_else(|| ServerFnError::new("Account not found"))?;
++
++    start_login(state, row.apple_id, password, Some(account_id)).await
++}
++
++/// The login itself, shared by `begin_login` (new account, `relogin_id` is
++/// `None`) and `relogin_account` (existing account, `relogin_id` is its id).
++#[cfg(feature = "ssr")]
++async fn start_login(
++    state: crate::server::state::AppState,
++    apple_id: String,
++    password: String,
++    relogin_id: Option<String>,
+ ) -> Result<(String, bool), ServerFnError> {
+     use crate::server::sideload;
+-    use crate::server::state::{AppState, LoginData, PendingLogin};
++    use crate::server::state::{LoginData, PendingLogin};
+     use isideload::{
+         auth::apple_account::AppleAccount,
+         dev::{developer_session::DeveloperSession, teams::TeamsApi},
+     };
+-    use leptos::prelude::use_context;
+     use std::sync::Arc;
+ 
+-    let state = use_context::<AppState>().ok_or_else(|| ServerFnError::new("No state"))?;
+-
+     let session_key = uuid::Uuid::new_v4().to_string();
+ 
+     // Channel for 2FA code from the user.
+@@ -456,7 +494,8 @@ pub async fn begin_login(
+         let outcome: Result<LoginData, String> = rt.block_on(async move {
+             match outcome {
+                 Ok(data) => {
+-                    let saved = finalize_login(state_finalize, Ok(&data)).await;
++                    let saved =
++                        finalize_login(state_finalize, Ok(&data), relogin_id.as_deref()).await;
+                     saved.map(|_| data).map_err(|e| e.to_string())
+                 }
+                 Err(e) => Err(e),
+@@ -502,11 +541,27 @@ pub async fn begin_login(
+ async fn finalize_login(
+     state: crate::server::state::AppState,
+     outcome: Result<&crate::server::state::LoginData, &str>,
++    relogin_id: Option<&str>,
+ ) -> Result<(), ServerFnError> {
+     use crate::server::db;
+ 
+     let data = outcome.map_err(ServerFnError::new)?;
+     let encrypted = state.crypto.encrypt(&data.session_plist);
++
++    // Re-login: swap the session of the existing row and nothing else.
++    if let Some(account_id) = relogin_id {
++        let updated = db::update_account_session(&state.db, account_id, &encrypted)
++            .await
++            .map_err(|e| ServerFnError::new(e.to_string()))?;
++        return if updated {
++            Ok(())
++        } else {
++            Err(ServerFnError::new(
++                "The account was removed while signing in",
++            ))
++        };
++    }
++
+     let id = uuid::Uuid::new_v4().to_string();
+ 
+     db::insert_account(
+diff --git a/src/app/pages/accounts.rs b/src/app/pages/accounts.rs
+index b6bafd3..7f28c03 100644
+--- a/src/app/pages/accounts.rs
++++ b/src/app/pages/accounts.rs
+@@ -3,7 +3,7 @@ use leptos::prelude::*;
+ use crate::app::components::{confirm, round_up_duration};
+ use crate::app::{
+     begin_login, complete_login, export_livecontainer_cert, list_account_app_ids, list_accounts,
+-    AppIdsResult, DeleteAccount, LcCertExport, RevokeAllCerts,
++    relogin_account, AppIdsResult, DeleteAccount, LcCertExport, RevokeAllCerts,
+ };
+ 
+ #[component]
+@@ -19,6 +19,10 @@ pub fn Accounts() -> impl IntoView {
+     let app_ids_result = RwSignal::<Option<Result<AppIdsResult, String>>>::new(None);
+     let app_ids_label = RwSignal::new(String::new());
+ 
++    // (account id, Apple ID) of the account being signed in again, if any.
++    let relogin_target = RwSignal::<Option<(String, String)>>::new(None);
++    let relogin_done = RwSignal::<Option<String>>::new(None);
++
+     Effect::new(move |_| {
+         if delete_action.version().get() > 0 {
+             accounts.refetch();
+@@ -97,6 +101,7 @@ pub fn Accounts() -> impl IntoView {
+                                                         let export_id = a.id.clone();
+                                                         let appids_id = a.id.clone();
+                                                         let appids_email = a.apple_id.clone();
++                                                        let relogin_pair = (a.id.clone(), a.apple_id.clone());
+                                                         let delete_msg = format!(
+                                                             "Remove account \"{}\" from JAS? Installed apps signed with this account will keep running until their certs expire.",
+                                                             a.apple_id,
+@@ -118,6 +123,16 @@ pub fn Accounts() -> impl IntoView {
+                                                                         })}
+                                                                 </td>
+                                                                 <td class="actions">
++                                                                    <button
++                                                                        type="button"
++                                                                        class="btn btn-sm btn-primary"
++                                                                        on:click=move |_| {
++                                                                            relogin_done.set(None);
++                                                                            relogin_target.set(Some(relogin_pair.clone()));
++                                                                        }
++                                                                    >
++                                                                        "Sign In Again"
++                                                                    </button>
+                                                                     <button
+                                                                         type="button"
+                                                                         class="btn btn-sm btn-secondary"
+@@ -210,6 +225,52 @@ pub fn Accounts() -> impl IntoView {
+                 </Suspense>
+             </section>
+ 
++            {move || {
++                relogin_done
++                    .get()
++                    .map(|email| {
++                        view! {
++                            <div class="alert alert-success">
++                                "Signed in again as " {email}
++                                ". The stored session was replaced; team, certificates and apps are untouched."
++                            </div>
++                        }
++                    })
++            }}
++
++            {move || {
++                relogin_target
++                    .get()
++                    .map(|(account_id, email)| {
++                        let done_email = email.clone();
++                        view! {
++                            <section class="card">
++                                <h2>"Sign in again — " {email.clone()}</h2>
++                                <p class="muted" style="margin-bottom:12px">
++                                    "Use this when Apple has expired the session (\"Your session has expired\"). "
++                                    "Only the stored session is replaced: the account stays, with its team, certificates and apps."
++                                </p>
++                                <AddAccountForm
++                                    relogin=(account_id, email)
++                                    on_success=move || {
++                                        relogin_target.set(None);
++                                        relogin_done.set(Some(done_email.clone()));
++                                        accounts.refetch();
++                                    }
++                                />
++                                <button
++                                    type="button"
++                                    class="btn btn-sm btn-secondary"
++                                    style="margin-top:12px"
++                                    on:click=move |_| relogin_target.set(None)
++                                >
++                                    "Cancel"
++                                </button>
++                            </section>
++                        }
++                    })
++            }}
++
+             {move || {
+                 app_ids_result.get().map(|result| match result {
+                     Err(e) => {
+@@ -349,9 +410,22 @@ pub fn Accounts() -> impl IntoView {
+     }
+ }
+ 
++/// Login form. With `relogin` set to (account id, Apple ID) it signs in again
++/// on that stored account: the Apple ID is fixed and only the password (and
++/// the 2FA code, if Apple asks) is requested.
+ #[component]
+-fn AddAccountForm(#[prop(into)] on_success: Callback<()>) -> impl IntoView {
+-    let apple_id = RwSignal::new(String::new());
++fn AddAccountForm(
++    #[prop(into)] on_success: Callback<()>,
++    #[prop(optional)] relogin: Option<(String, String)>,
++) -> impl IntoView {
++    let is_relogin = relogin.is_some();
++    let apple_id = RwSignal::new(
++        relogin
++            .as_ref()
++            .map(|(_, email)| email.clone())
++            .unwrap_or_default(),
++    );
++    let relogin_id = StoredValue::new(relogin.map(|(id, _)| id));
+     let password = RwSignal::new(String::new());
+     let session_key = RwSignal::<Option<String>>::new(None);
+     let tfa_code = RwSignal::new(String::new());
+@@ -365,8 +439,13 @@ fn AddAccountForm(#[prop(into)] on_success: Callback<()>) -> impl IntoView {
+         pending.set(true);
+         error_msg.set(None);
+ 
++        let relogin_id = relogin_id.get_value();
+         leptos::task::spawn_local(async move {
+-            match begin_login(id, pw).await {
++            let started = match relogin_id {
++                Some(account_id) => relogin_account(account_id, pw).await,
++                None => begin_login(id, pw).await,
++            };
++            match started {
+                 Ok((key, needs_2fa)) => {
+                     if needs_2fa {
+                         session_key.set(Some(key));
+@@ -419,6 +498,7 @@ fn AddAccountForm(#[prop(into)] on_success: Callback<()>) -> impl IntoView {
+                                     required
+                                     placeholder="you@example.com"
+                                     prop:value=apple_id
++                                    prop:disabled=is_relogin
+                                     on:input=move |e| apple_id.set(event_target_value(&e))
+                                 />
+                             </label>
+diff --git a/src/server/db/mod.rs b/src/server/db/mod.rs
+index fa8f1d1..2dc34a7 100644
+--- a/src/server/db/mod.rs
++++ b/src/server/db/mod.rs
+@@ -285,6 +285,22 @@ pub async fn insert_account(
+     Ok(())
+ }
+ 
++/// Replace only the stored session of an existing account. Team, certificates
++/// and the apps linked to the row are left untouched. Returns false when the
++/// account no longer exists.
++pub async fn update_account_session(
++    pool: &SqlitePool,
++    id: &str,
++    session_blob: &[u8],
++) -> sqlx::Result<bool> {
++    let res = sqlx::query("UPDATE apple_accounts SET session_blob = ? WHERE id = ?")
++        .bind(session_blob)
++        .bind(id)
++        .execute(pool)
++        .await?;
++    Ok(res.rows_affected() > 0)
++}
++
+ pub async fn delete_account(pool: &SqlitePool, id: &str) -> sqlx::Result<()> {
+     sqlx::query!("DELETE FROM apple_accounts WHERE id = ?", id)
+         .execute(pool)

@@ -78,6 +78,29 @@ RUN cp /src/Cargo.lock /isideload/Cargo.lock \
 COPY patches/jas-login-finalize.patch /tmp/jas-login-finalize.patch
 RUN cd /src && git apply /tmp/jas-login-finalize.patch
 
+# Dos IPs por dispositivo: la principal y una secundaria opcional. jas solo
+# guardaba una, y el iPhone solo contestaba en la red donde esa IP existia (la
+# de casa). Ahora cada conexion al telefono (estado, instalar, refrescar,
+# temporizador, sincronizar) prueba la principal y, si falla o no contesta en
+# 3 s, la secundaria. El uso pensado es IP de casa + IP de Tailscale, en el
+# orden que se quiera. Trae la migracion 002, que anade la columna y deja los
+# dispositivos que ya existian sin secundaria, funcionando igual que antes.
+#
+# Las consultas de dispositivos pasan a la API de sqlx en tiempo de ejecucion:
+# las macros query! se validan contra el .sqlx/ commiteado en upstream, que no
+# conoce la columna nueva.
+COPY patches/jas-dual-ip.patch /tmp/jas-dual-ip.patch
+RUN cd /src && git apply /tmp/jas-dual-ip.patch
+
+# Boton "Sign In Again" en cada cuenta: vuelve a iniciar sesion sin borrarla,
+# pidiendo solo la contrasena (y el codigo 2FA si Apple lo pide). Usa el mismo
+# login que el alta, con lo que ya cambian los dos parches de arriba, y al
+# terminar solo sustituye el token de sesion: equipo, certificados, App IDs y
+# apps enlazadas se quedan como estaban. Va despues de jas-dual-ip porque toca
+# los mismos ficheros.
+COPY patches/jas-account-relogin.patch /tmp/jas-account-relogin.patch
+RUN cd /src && git apply /tmp/jas-account-relogin.patch
+
 RUN cargo leptos build --release
 
 ############################################################
@@ -111,8 +134,9 @@ ENV LEPTOS_OUTPUT_NAME=jas \
     ANISETTE_URL=http://anisette:6969
 
 # mDNS necesita multicast, que no cruza una red bridge de Docker. Lo dejamos
-# apagado y el iPhone se registra con IP fija: jas conecta al 49152 fijo, asi
-# que el descubrimiento es solo un atajo, no un requisito.
+# apagado y el iPhone se registra con IP fija (una o dos, ver jas-dual-ip):
+# jas conecta al 49152 fijo, asi que el descubrimiento es solo un atajo, no
+# un requisito.
 ENV JAS_MDNS_ENABLED=false
 
 EXPOSE 3000

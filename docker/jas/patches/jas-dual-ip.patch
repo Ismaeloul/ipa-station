@@ -1,0 +1,898 @@
+diff --git a/migrations/002_device_secondary_ip.sql b/migrations/002_device_secondary_ip.sql
+new file mode 100644
+index 0000000..227da4f
+--- /dev/null
++++ b/migrations/002_device_secondary_ip.sql
+@@ -0,0 +1,3 @@
++-- Optional fallback address for a device. Existing rows keep NULL, which
++-- means "no secondary IP": they connect exactly as before.
++ALTER TABLE devices ADD COLUMN ip_secondary TEXT;
+diff --git a/src/app/mod.rs b/src/app/mod.rs
+index c092c3e..30ab37c 100644
+--- a/src/app/mod.rs
++++ b/src/app/mod.rs
+@@ -74,6 +74,8 @@ pub struct DeviceInfo {
+     pub name: String,
+     pub udid: String,
+     pub ip: String,
++    /// Optional fallback IP, tried when `ip` does not answer.
++    pub ip_secondary: Option<String>,
+     pub port: i64,
+     pub last_seen: Option<i64>,
+     pub discovery: String,
+@@ -181,6 +183,7 @@ pub async fn list_devices() -> Result<Vec<DeviceInfo>, ServerFnError> {
+             name: r.name,
+             udid: r.udid,
+             ip: r.ip,
++            ip_secondary: r.ip_secondary,
+             port: r.port,
+             last_seen: r.last_seen,
+             discovery: r.discovery,
+@@ -245,6 +248,7 @@ pub async fn dashboard_summary() -> Result<Vec<DeviceSummary>, ServerFnError> {
+                 name: d.name,
+                 udid: d.udid,
+                 ip: d.ip,
++                ip_secondary: d.ip_secondary,
+                 port: d.port,
+                 last_seen: d.last_seen,
+                 discovery: d.discovery,
+@@ -770,7 +774,7 @@ pub async fn reconcile_apps(device_id: String) -> Result<usize, ServerFnError> {
+         .map_err(|_| ServerFnError::new("Failed to decrypt pairing"))?;
+ 
+     let installed =
+-        sideload::list_installed_bundle_ids(&device.ip, device.mdns_ip.as_deref(), &pairing_bytes)
++        sideload::list_installed_bundle_ids(&device.candidate_ips(), &pairing_bytes)
+             .await
+             .map_err(|e| ServerFnError::new(format!("Device unreachable: {e}")))?;
+ 
+@@ -832,7 +836,7 @@ pub async fn install_ipa(
+         .map_err(|e| ServerFnError::new(e.to_string()))?
+         .ok_or_else(|| ServerFnError::new(format!("Device '{device_id}' not found in DB")))?;
+ 
+-    sideload::tcp_ping(&device.ip, device.mdns_ip.as_deref())
++    sideload::tcp_ping(&device.candidate_ips())
+         .await
+         .map_err(|e| {
+             ServerFnError::new(format!(
+@@ -1110,8 +1114,7 @@ pub async fn delete_app(app_id: String) -> Result<(), ServerFnError> {
+             .map_err(|_| ServerFnError::new("Failed to decrypt pairing"))?;
+ 
+         sideload::uninstall_app(
+-            &device.ip,
+-            device.mdns_ip.as_deref(),
++            &device.candidate_ips(),
+             &pairing_bytes,
+             &app.bundle_id,
+         )
+@@ -1174,7 +1177,8 @@ pub async fn reimport_pairing(
+         .map_err(|e| ServerFnError::new(e.to_string()))
+ }
+ 
+-/// Update the static IP stored for a device.
++/// Update the primary IP stored for a device. An empty `ip` clears it, which
++/// is only possible when a secondary IP exists: that one becomes the primary.
+ #[server]
+ pub async fn change_device_ip(device_id: String, ip: String) -> Result<(), ServerFnError> {
+     use crate::server::{db, state::AppState};
+@@ -1183,13 +1187,59 @@ pub async fn change_device_ip(device_id: String, ip: String) -> Result<(), Serve
+     let state = use_context::<AppState>().ok_or_else(|| ServerFnError::new("No state"))?;
+     let ip = ip.trim().to_string();
+     if ip.is_empty() {
+-        return Err(ServerFnError::new("IP must not be empty"));
++        let promoted = db::promote_device_secondary_ip(&state.db, &device_id)
++            .await
++            .map_err(|e| ServerFnError::new(e.to_string()))?;
++        return if promoted {
++            Ok(())
++        } else {
++            Err(ServerFnError::new(
++                "A device needs at least one IP: set a secondary IP before clearing the primary",
++            ))
++        };
++    }
++    let device = db::get_device(&state.db, &device_id)
++        .await
++        .map_err(|e| ServerFnError::new(e.to_string()))?
++        .ok_or_else(|| ServerFnError::new("Device not found"))?;
++    if device.ip_secondary.as_deref().map(str::trim) == Some(ip.as_str()) {
++        return Err(ServerFnError::new(
++            "That is already the secondary IP of this device",
++        ));
+     }
+     db::update_device_ip(&state.db, &device_id, &ip)
+         .await
+         .map_err(|e| ServerFnError::new(e.to_string()))
+ }
+ 
++/// Set the secondary (fallback) IP of a device, tried when the primary one
++/// does not answer. An empty `ip` clears it.
++#[server]
++pub async fn change_device_secondary_ip(
++    device_id: String,
++    ip: String,
++) -> Result<(), ServerFnError> {
++    use crate::server::{db, state::AppState};
++    use leptos::prelude::use_context;
++
++    let state = use_context::<AppState>().ok_or_else(|| ServerFnError::new("No state"))?;
++    let device = db::get_device(&state.db, &device_id)
++        .await
++        .map_err(|e| ServerFnError::new(e.to_string()))?
++        .ok_or_else(|| ServerFnError::new("Device not found"))?;
++
++    let ip = ip.trim().to_string();
++    if ip == device.ip.trim() {
++        return Err(ServerFnError::new(
++            "That is already the primary IP of this device",
++        ));
++    }
++    let value = if ip.is_empty() { None } else { Some(ip.as_str()) };
++    db::update_device_secondary_ip(&state.db, &device_id, value)
++        .await
++        .map_err(|e| ServerFnError::new(e.to_string()))
++}
++
+ /// Revoke all iOS development certificates for an account.
+ /// Returns the number of certs revoked.
+ #[server]
+@@ -1282,6 +1332,7 @@ pub async fn get_device_info(id: String) -> Result<DeviceInfo, ServerFnError> {
+         name: row.name,
+         udid: row.udid,
+         ip: row.ip,
++        ip_secondary: row.ip_secondary,
+         port: row.port,
+         last_seen: row.last_seen,
+         discovery: row.discovery,
+@@ -1294,11 +1345,15 @@ pub async fn get_device_info(id: String) -> Result<DeviceInfo, ServerFnError> {
+ pub struct DeviceProbe {
+     /// Round-trip time in ms if a live TCP probe to the device succeeded just now.
+     pub reachable_ms: Option<u64>,
++    /// Address that answered the probe.
++    pub reachable_ip: Option<String>,
++    /// Which stored address that is: "primary", "secondary" or "mdns".
++    pub reachable_role: Option<String>,
+     pub mdns_seen_at: Option<i64>,
+ }
+ 
+-/// Actively TCP-probes the device (preferring its mDNS LAN IP, falling back
+-/// to the manual IP) so the UI can show real-time reachability instead of
++/// Actively TCP-probes the device (its mDNS LAN IP if any, then the primary
++/// IP, then the secondary one) so the UI can show real-time reachability instead of
+ /// relying solely on the last mDNS sighting, which never fires for
+ /// VPN-only devices.
+ #[server]
+@@ -1312,12 +1367,14 @@ pub async fn probe_device(device_id: String) -> Result<DeviceProbe, ServerFnErro
+         .map_err(|e| ServerFnError::new(e.to_string()))?
+         .ok_or_else(|| ServerFnError::new("Device not found"))?;
+ 
+-    let reachable_ms = sideload::tcp_ping(&device.ip, device.mdns_ip.as_deref())
+-        .await
+-        .ok();
++    let answered = sideload::tcp_ping(&device.candidate_ips()).await.ok();
+ 
+     Ok(DeviceProbe {
+-        reachable_ms,
++        reachable_ms: answered.as_ref().map(|(_, ms)| *ms),
++        reachable_role: answered
++            .as_ref()
++            .map(|(ip, _)| device.ip_role(ip).to_string()),
++        reachable_ip: answered.map(|(ip, _)| ip),
+         mdns_seen_at: device.mdns_seen_at,
+     })
+ }
+diff --git a/src/app/pages/device_detail.rs b/src/app/pages/device_detail.rs
+index dbf67f7..28cb6eb 100644
+--- a/src/app/pages/device_detail.rs
++++ b/src/app/pages/device_detail.rs
+@@ -3,9 +3,9 @@ use leptos_router::hooks::use_params_map;
+ 
+ use crate::app::components::{confirm, round_up_duration};
+ use crate::app::{
+-    ChangeDeviceIp, DeleteApp, ExportPairing, InstallIpa, ReconcileApps, RefreshApp, RefreshDevice,
+-    ReimportPairing, SetRefreshEnabled, get_device_info, job_status, list_accounts, list_apps,
+-    probe_device,
++    DeleteApp, ExportPairing, InstallIpa, ReconcileApps, RefreshApp, RefreshDevice,
++    ReimportPairing, SetRefreshEnabled, change_device_ip, change_device_secondary_ip,
++    get_device_info, job_status, list_accounts, list_apps, probe_device,
+ };
+ 
+ /// Compute "expires in" label from installed_at / last_refreshed Unix timestamps.
+@@ -31,9 +31,26 @@ fn expires_in_label(installed_at: Option<i64>, last_refreshed: Option<i64>) -> S
+ /// Live reachability label. `reachable_ms` comes from an active TCP probe run
+ /// just now; if that failed we fall back to the last mDNS sighting age as a
+ /// hint (mDNS never fires for VPN-only devices, so this is best-effort).
+-fn connection_status(reachable_ms: Option<u64>, mdns_seen_at: Option<i64>) -> (String, &'static str) {
++///
++/// When the probe succeeded the label also says which stored address answered
++/// (`role` is "primary", "secondary" or "mdns"), since a device can have two.
++fn connection_status(
++    reachable_ms: Option<u64>,
++    role: Option<&str>,
++    ip: Option<&str>,
++    mdns_seen_at: Option<i64>,
++) -> (String, &'static str) {
+     if let Some(ms) = reachable_ms {
+-        return (format!("Online ({ms}ms)"), "badge-online");
++        let via = match role {
++            Some("primary") => "primary IP",
++            Some("secondary") => "secondary IP",
++            Some("mdns") => "mDNS IP",
++            _ => "IP",
++        };
++        return (
++            format!("Online via {via} {} ({ms}ms)", ip.unwrap_or("?")),
++            "badge-online",
++        );
+     }
+ 
+     let Some(seen) = mdns_seen_at else {
+@@ -90,7 +107,12 @@ fn ConnectionBadge(device_id: Signal<String>) -> impl IntoView {
+                     .get()
+                     .map(|r| match r {
+                         Ok(p) => {
+-                            let (label, cls) = connection_status(p.reachable_ms, p.mdns_seen_at);
++                            let (label, cls) = connection_status(
++                                p.reachable_ms,
++                                p.reachable_role.as_deref(),
++                                p.reachable_ip.as_deref(),
++                                p.mdns_seen_at,
++                            );
+                             view! { <span class=format!("badge {cls}")>{label}</span> }.into_any()
+                         }
+                         Err(_) => {
+@@ -120,6 +142,111 @@ fn trigger_pairing_download(bytes_b64: &str) {
+     }
+ }
+ 
++// ── IpControl ────────────────────────────────────────────────────────────────
++// One control per stored address: the primary IP and the secondary (fallback)
++// one. Each can be set, changed and cleared on its own.
++
++#[component]
++fn IpControl(
++    device_id: Signal<String>,
++    /// false = primary IP, true = secondary (fallback) IP.
++    secondary: bool,
++    on_changed: Callback<()>,
++) -> impl IntoView {
++    let show = RwSignal::new(false);
++    let value = RwSignal::new(String::new());
++    let pending = RwSignal::new(false);
++    let result = RwSignal::<Option<Result<&'static str, String>>>::new(None);
++
++    let (button_label, field_label, saved_msg, cleared_msg, hint) = if secondary {
++        (
++            "Secondary IP (fallback)",
++            "Secondary IP",
++            "Secondary IP updated.",
++            "Secondary IP cleared.",
++            "Tried when the primary IP does not answer, e.g. the Tailscale IP if the primary is the home LAN one (or the other way round). Clear leaves the device with the primary IP only.",
++        )
++    } else {
++        (
++            "Primary IP",
++            "Primary IP",
++            "Primary IP updated.",
++            "Primary IP cleared: the secondary IP is now the primary.",
++            "Tried first on every connection. Clear promotes the secondary IP to primary; a device always keeps at least one IP.",
++        )
++    };
++
++    let submit = move |ip: String| {
++        let clearing = ip.trim().is_empty();
++        let id = device_id.get_untracked();
++        pending.set(true);
++        result.set(None);
++        leptos::task::spawn_local(async move {
++            let outcome = if secondary {
++                change_device_secondary_ip(id, ip).await
++            } else {
++                change_device_ip(id, ip).await
++            };
++            match outcome {
++                Ok(()) => {
++                    result.set(Some(Ok(if clearing { cleared_msg } else { saved_msg })));
++                    value.set(String::new());
++                    show.set(false);
++                    on_changed.run(());
++                }
++                Err(e) => result.set(Some(Err(e.to_string()))),
++            }
++            pending.set(false);
++        });
++    };
++
++    view! {
++        <div class="device-mgmt-row">
++            <button class="btn btn-secondary" on:click=move |_| show.update(|v| *v = !*v)>
++                {button_label}
++            </button>
++            {move || {
++                result
++                    .get()
++                    .map(|r| match r {
++                        Ok(msg) => view! { <span class="success">{msg}</span> }.into_any(),
++                        Err(e) => view! { <span class="error">{e}</span> }.into_any(),
++                    })
++            }}
++        </div>
++        <Show when=move || show.get()>
++            <div class="device-mgmt-expand">
++                <div class="device-mgmt-inline">
++                    <label class="form-field" style="flex:0 1 220px;min-width:140px">
++                        {field_label}
++                        <input
++                            type="text"
++                            prop:value=value
++                            on:input=move |e| value.set(event_target_value(&e))
++                            placeholder="e.g. 192.168.1.42"
++                        />
++                    </label>
++                    <button
++                        class="btn btn-secondary btn-mgmt-submit"
++                        prop:disabled=move || pending.get() || value.get().trim().is_empty()
++                        on:click=move |_| submit(value.get_untracked())
++                    >
++                        "Save"
++                    </button>
++                    <button
++                        class="btn btn-danger btn-mgmt-submit"
++                        prop:disabled=pending
++                        on:click=move |_| submit(String::new())
++                    >
++                        "Clear"
++                    </button>
++                </div>
++                <p class="hint">{hint}</p>
++            </div>
++        </Show>
++    }
++}
++
+ // ── DeviceManagementCard ─────────────────────────────────────────────────────
+ // Extracted into its own component to keep DeviceDetail's view type shallow
+ // enough for the compiler's query-depth limit.
+@@ -132,22 +259,12 @@ fn DeviceManagementCard(
+ ) -> impl IntoView {
+     let export_action = ServerAction::<ExportPairing>::new();
+     let reimport_action = ServerAction::<ReimportPairing>::new();
+-    let change_ip_action = ServerAction::<ChangeDeviceIp>::new();
+ 
+-    let new_ip = RwSignal::new(String::new());
+     let pairing_b64 = RwSignal::new(String::new());
+     let pairing_file_status = RwSignal::new(String::new());
+     let show_install = RwSignal::new(false);
+-    let show_change_ip = RwSignal::new(false);
+     let show_reimport = RwSignal::new(false);
+ 
+-    Effect::new(move |_| {
+-        if let Some(Ok(())) = change_ip_action.value().get() {
+-            on_device_changed.run(());
+-            show_change_ip.set(false);
+-        }
+-    });
+-
+     Effect::new(move |_| {
+         if let Some(Ok(ref _b64)) = export_action.value().get() {
+             #[cfg(target_arch = "wasm32")]
+@@ -195,55 +312,9 @@ fn DeviceManagementCard(
+                 }}
+             </div>
+ 
+-            // Change IP
+-            <div class="device-mgmt-row">
+-                <button
+-                    class="btn btn-secondary"
+-                    on:click=move |_| show_change_ip.update(|v| *v = !*v)
+-                >
+-                    "Change IP"
+-                </button>
+-                {move || {
+-                    change_ip_action
+-                        .value()
+-                        .get()
+-                        .map(|r| match r {
+-                            Ok(()) => {
+-                                view! { <span class="success">"IP updated."</span> }.into_any()
+-                            }
+-                            Err(e) => {
+-                                view! { <span class="error">{e.to_string()}</span> }.into_any()
+-                            }
+-                        })
+-                }}
+-            </div>
+-            <Show when=move || show_change_ip.get()>
+-                <div class="device-mgmt-expand">
+-                    <div class="device-mgmt-inline">
+-                        <label class="form-field" style="flex:0 1 220px;min-width:140px">
+-                            "New IP"
+-                            <input
+-                                type="text"
+-                                prop:value=new_ip
+-                                on:input=move |e| new_ip.set(event_target_value(&e))
+-                                placeholder="e.g. 192.168.1.42"
+-                            />
+-                        </label>
+-                        <button
+-                            class="btn btn-secondary btn-mgmt-submit"
+-                            on:click=move |_| {
+-                                change_ip_action
+-                                    .dispatch(ChangeDeviceIp {
+-                                        device_id: did.get_untracked(),
+-                                        ip: new_ip.get_untracked(),
+-                                    });
+-                            }
+-                        >
+-                            "Save"
+-                        </button>
+-                    </div>
+-                </div>
+-            </Show>
++            // Device IPs: primary and secondary (fallback), one control each
++            <IpControl device_id=did secondary=false on_changed=on_device_changed />
++            <IpControl device_id=did secondary=true on_changed=on_device_changed />
+ 
+             // Reimport pairing
+             <div class="device-mgmt-row">
+@@ -381,8 +452,23 @@ pub fn DeviceDetail() -> impl IntoView {
+                                             <div class="page-header">
+                                                 <h1>{dev.name.clone()}</h1>
+                                                 <span class="badge badge-static">
++                                                    {if dev.ip_secondary.is_some() {
++                                                        "Primary "
++                                                    } else {
++                                                        ""
++                                                    }}
+                                                     {dev.ip.clone()}
+                                                 </span>
++                                                {dev
++                                                    .ip_secondary
++                                                    .clone()
++                                                    .map(|ip| {
++                                                        view! {
++                                                            <span class="badge badge-static">
++                                                                "Secondary " {ip}
++                                                            </span>
++                                                        }
++                                                    })}
+                                                 <ConnectionBadge device_id=Signal::derive(
+                                                     device_id,
+                                                 ) />
+@@ -395,9 +481,20 @@ pub fn DeviceDetail() -> impl IntoView {
+                                                             <td class="mono">{dev.udid.clone()}</td>
+                                                         </tr>
+                                                         <tr>
+-                                                            <th>"IP"</th>
++                                                            <th>"Primary IP"</th>
+                                                             <td>{dev.ip.clone()}</td>
+                                                         </tr>
++                                                        <tr>
++                                                            <th>"Secondary IP"</th>
++                                                            <td>
++                                                                {dev
++                                                                    .ip_secondary
++                                                                    .clone()
++                                                                    .unwrap_or_else(|| {
++                                                                        "- (not set)".to_string()
++                                                                    })}
++                                                            </td>
++                                                        </tr>
+                                                         <tr>
+                                                             <th>"Port"</th>
+                                                             <td>{dev.port}</td>
+diff --git a/src/app/pages/devices.rs b/src/app/pages/devices.rs
+index 15396ab..67ee6bb 100644
+--- a/src/app/pages/devices.rs
++++ b/src/app/pages/devices.rs
+@@ -100,11 +100,16 @@ pub fn Devices() -> impl IntoView {
+                                                             d.name,
+                                                         );
+                                                         let mdns_ip = d.mdns_ip.clone();
++                                                        let ip_secondary = d.ip_secondary.clone();
+                                                         view! {
+                                                             <tr>
+                                                                 <td>{d.name.clone()}</td>
+                                                                 <td>
+                                                                     <div>{d.ip.clone()}</div>
++                                                                    {ip_secondary
++                                                                        .map(|ip| {
++                                                                            view! { <div class="muted small">"Secondary: "{ip}</div> }
++                                                                        })}
+                                                                     {mdns_ip
+                                                                         .map(|ip| {
+                                                                             view! { <div class="muted small">"mDNS: "{ip}</div> }
+diff --git a/src/server/db/mod.rs b/src/server/db/mod.rs
+index d3e3b9f..fa8f1d1 100644
+--- a/src/server/db/mod.rs
++++ b/src/server/db/mod.rs
+@@ -32,6 +32,8 @@ pub struct DeviceRow {
+     pub name: String,
+     pub udid: String,
+     pub ip: String,
++    /// Optional fallback address, tried when `ip` does not answer.
++    pub ip_secondary: Option<String>,
+     pub port: i64,
+     pub pairing_blob: Vec<u8>,
+     pub last_seen: Option<i64>,
+@@ -40,6 +42,61 @@ pub struct DeviceRow {
+     pub mdns_seen_at: Option<i64>,
+ }
+ 
++impl DeviceRow {
++    /// Addresses to try when connecting, in order and without repeats: the
++    /// mDNS sighting (if any, as upstream already preferred it), then the
++    /// primary IP, then the secondary one.
++    pub fn candidate_ips(&self) -> Vec<String> {
++        let mut out: Vec<String> = Vec::with_capacity(3);
++        let all = [
++            self.mdns_ip.as_deref(),
++            Some(self.ip.as_str()),
++            self.ip_secondary.as_deref(),
++        ];
++        for ip in all.into_iter().flatten() {
++            let ip = ip.trim();
++            if !ip.is_empty() && !out.iter().any(|o| o == ip) {
++                out.push(ip.to_string());
++            }
++        }
++        out
++    }
++
++    /// Which stored address `ip` is: "primary", "secondary" or "mdns".
++    pub fn ip_role(&self, ip: &str) -> &'static str {
++        if self.ip.trim() == ip {
++            "primary"
++        } else if self.ip_secondary.as_deref().map(str::trim) == Some(ip) {
++            "secondary"
++        } else {
++            "mdns"
++        }
++    }
++}
++
++// The device queries below use the runtime API instead of `query_as!`: the
++// compile-time macros are checked against the committed `.sqlx/` metadata,
++// which knows nothing about `ip_secondary`.
++const DEVICE_COLUMNS: &str =
++    "id, name, udid, ip, ip_secondary, port, pairing_blob, last_seen, discovery, mdns_ip, mdns_seen_at";
++
++fn device_from_row(r: sqlx::sqlite::SqliteRow) -> DeviceRow {
++    use sqlx::Row;
++    DeviceRow {
++        id: r.get("id"),
++        name: r.get("name"),
++        udid: r.get("udid"),
++        ip: r.get("ip"),
++        ip_secondary: r.get("ip_secondary"),
++        port: r.get("port"),
++        pairing_blob: r.get("pairing_blob"),
++        last_seen: r.get("last_seen"),
++        discovery: r.get("discovery"),
++        mdns_ip: r.get("mdns_ip"),
++        mdns_seen_at: r.get("mdns_seen_at"),
++    }
++}
++
+ #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+ pub struct AccountRow {
+     pub id: String,
+@@ -76,24 +133,22 @@ pub struct JobRow {
+ }
+ 
+ pub async fn list_devices(pool: &SqlitePool) -> sqlx::Result<Vec<DeviceRow>> {
+-    sqlx::query_as!(
+-        DeviceRow,
+-        r#"SELECT id, name, udid, ip, port, pairing_blob, last_seen, discovery, mdns_ip, mdns_seen_at
+-           FROM devices ORDER BY name"#
+-    )
++    let rows = sqlx::query(&format!(
++        "SELECT {DEVICE_COLUMNS} FROM devices ORDER BY name"
++    ))
+     .fetch_all(pool)
+-    .await
++    .await?;
++    Ok(rows.into_iter().map(device_from_row).collect())
+ }
+ 
+ pub async fn get_device(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<DeviceRow>> {
+-    sqlx::query_as!(
+-        DeviceRow,
+-        r#"SELECT id, name, udid, ip, port, pairing_blob, last_seen, discovery, mdns_ip, mdns_seen_at
+-           FROM devices WHERE id = ?"#,
+-        id
+-    )
++    let row = sqlx::query(&format!(
++        "SELECT {DEVICE_COLUMNS} FROM devices WHERE id = ?"
++    ))
++    .bind(id)
+     .fetch_optional(pool)
+-    .await
++    .await?;
++    Ok(row.map(device_from_row))
+ }
+ 
+ pub async fn update_device_mdns_ip(pool: &SqlitePool, id: &str, ip: &str) -> sqlx::Result<()> {
+@@ -143,6 +198,32 @@ pub async fn update_device_ip(pool: &SqlitePool, id: &str, ip: &str) -> sqlx::Re
+     Ok(())
+ }
+ 
++/// Set or clear (`None`) the fallback IP of a device.
++pub async fn update_device_secondary_ip(
++    pool: &SqlitePool,
++    id: &str,
++    ip: Option<&str>,
++) -> sqlx::Result<()> {
++    sqlx::query("UPDATE devices SET ip_secondary = ? WHERE id = ?")
++        .bind(ip)
++        .bind(id)
++        .execute(pool)
++        .await?;
++    Ok(())
++}
++
++/// Drop the primary IP by promoting the secondary one into its place.
++/// Returns false when the device has no secondary IP to promote.
++pub async fn promote_device_secondary_ip(pool: &SqlitePool, id: &str) -> sqlx::Result<bool> {
++    let res = sqlx::query(
++        "UPDATE devices SET ip = ip_secondary, ip_secondary = NULL          WHERE id = ? AND ip_secondary IS NOT NULL AND ip_secondary != ''",
++    )
++    .bind(id)
++    .execute(pool)
++    .await?;
++    Ok(res.rows_affected() > 0)
++}
++
+ pub async fn update_device_pairing(pool: &SqlitePool, id: &str, blob: &[u8]) -> sqlx::Result<()> {
+     sqlx::query!("UPDATE devices SET pairing_blob = ? WHERE id = ?", blob, id)
+         .execute(pool)
+diff --git a/src/server/scheduler/mod.rs b/src/server/scheduler/mod.rs
+index 70ef8b7..df7b7fb 100644
+--- a/src/server/scheduler/mod.rs
++++ b/src/server/scheduler/mod.rs
+@@ -75,8 +75,7 @@ async fn check_and_enqueue(state: &AppState) {
+         };
+ 
+         let installed = match crate::server::sideload::list_installed_bundle_ids(
+-            &device.ip,
+-            device.mdns_ip.as_deref(),
++            &device.candidate_ips(),
+             &pairing_bytes,
+         )
+         .await
+@@ -229,8 +228,7 @@ async fn run_job(state: &AppState, req: &JobRequest) -> anyhow::Result<String> {
+             &state.crypto,
+             &account_row.apple_id,
+             &account_row.session_blob,
+-            &device.ip,
+-            device.mdns_ip.as_deref(),
++            &device.candidate_ips(),
+             &device.pairing_blob,
+             &app.bundle_id,
+             &anisette_url,
+@@ -265,8 +263,7 @@ async fn run_job(state: &AppState, req: &JobRequest) -> anyhow::Result<String> {
+         &state.crypto,
+         &account_row.apple_id,
+         &account_row.session_blob,
+-        &device.ip,
+-        device.mdns_ip.as_deref(),
++        &device.candidate_ips(),
+         &device.name,
+         &device.udid,
+         &device.pairing_blob,
+diff --git a/src/server/sideload/mod.rs b/src/server/sideload/mod.rs
+index d0e0fb9..c121a64 100644
+--- a/src/server/sideload/mod.rs
++++ b/src/server/sideload/mod.rs
+@@ -31,16 +31,34 @@ use std::io::Write;
+ 
+ use crate::server::{crypto::Crypto, db::storage::DbStorage};
+ 
++/// TCP connect timeout for an address that still has a fallback behind it.
++/// A LAN or Tailscale peer that is there answers in well under a second, and
++/// in 3 s the kernel has already sent its SYN twice (at 0 s and at 1 s), so a
++/// single lost packet does not cause a false failure. An absent LAN host fails
++/// by itself at about the same time (ARP gives up after ~3 s).
++const CONNECT_TIMEOUT_WITH_FALLBACK: std::time::Duration = std::time::Duration::from_secs(3);
++/// Timeout for the last (or only) address: upstream's original 5 s.
++const CONNECT_TIMEOUT_LAST: std::time::Duration = std::time::Duration::from_secs(5);
++
++fn connect_timeout_for(index: usize, total: usize) -> std::time::Duration {
++    if index + 1 < total {
++        CONNECT_TIMEOUT_WITH_FALLBACK
++    } else {
++        CONNECT_TIMEOUT_LAST
++    }
++}
++
+ async fn open_cdtunnel(
+     device_ip: &str,
+     pairing_bytes: &[u8],
++    connect_timeout: std::time::Duration,
+ ) -> anyhow::Result<(tcp::handle::AdapterHandle, RsdHandshake)> {
+     let mut rpf = RpPairingFile::from_bytes(pairing_bytes)
+         .map_err(|e| anyhow::anyhow!("Invalid pairing file: {e:?}"))?;
+ 
+     info!("Connecting to RPPairing at {device_ip}:49152");
+     let stream = tokio::time::timeout(
+-        std::time::Duration::from_secs(5),
++        connect_timeout,
+         tokio::net::TcpStream::connect((device_ip, 49152u16)),
+     )
+     .await
+@@ -101,31 +119,42 @@ async fn open_cdtunnel(
+     Ok((handle, handshake))
+ }
+ 
+-async fn open_cdtunnel_preferring_mdns(
+-    manual_ip: &str,
+-    mdns_ip: Option<&str>,
++/// Open the tunnel on the first address of `ips` that works. `ips` comes from
++/// `DeviceRow::candidate_ips()`: mDNS sighting, primary IP, secondary IP.
++/// Any failure on one address (refused, timed out, handshake) moves on to the
++/// next; the error returned when all fail names every address tried.
++async fn open_cdtunnel_any(
++    ips: &[String],
+     pairing_bytes: &[u8],
+ ) -> anyhow::Result<(tcp::handle::AdapterHandle, RsdHandshake)> {
+-    if let Some(ip) = mdns_ip {
+-        if ip != manual_ip {
+-            match open_cdtunnel(ip, pairing_bytes).await {
+-                Ok(out) => return Ok(out),
+-                Err(e) => {
+-                    info!("mDNS IP {ip} failed ({e}); falling back to manual IP {manual_ip}");
++    let mut errors: Vec<String> = Vec::new();
++    for (i, ip) in ips.iter().enumerate() {
++        match open_cdtunnel(ip, pairing_bytes, connect_timeout_for(i, ips.len())).await {
++            Ok(out) => {
++                if i > 0 {
++                    info!("Connected through fallback address {ip}");
+                 }
++                return Ok(out);
++            }
++            Err(e) => {
++                if i + 1 < ips.len() {
++                    info!("Address {ip} failed ({e}); trying {}", ips[i + 1]);
++                }
++                errors.push(e.to_string());
+             }
+         }
+     }
+-    open_cdtunnel(manual_ip, pairing_bytes).await
++    if errors.is_empty() {
++        anyhow::bail!("Device has no IP address configured");
++    }
++    Err(anyhow::anyhow!("{}", errors.join("; ")))
+ }
+ 
+ pub async fn list_installed_bundle_ids(
+-    device_ip: &str,
+-    mdns_ip: Option<&str>,
++    device_ips: &[String],
+     pairing_bytes: &[u8],
+ ) -> anyhow::Result<std::collections::HashSet<String>> {
+-    let (mut handle, mut handshake) =
+-        open_cdtunnel_preferring_mdns(device_ip, mdns_ip, pairing_bytes).await?;
++    let (mut handle, mut handshake) = open_cdtunnel_any(device_ips, pairing_bytes).await?;
+ 
+     let mut instproxy = InstallationProxyClient::connect_rsd(&mut handle, &mut handshake)
+         .await
+@@ -145,24 +174,22 @@ pub async fn list_installed_bundle_ids(
+         }
+     }
+ 
+-    info!("Device {device_ip} reports {} installed apps", ids.len());
++    info!("Device reports {} installed apps", ids.len());
+     Ok(ids)
+ }
+ 
+ pub async fn uninstall_app(
+-    device_ip: &str,
+-    mdns_ip: Option<&str>,
++    device_ips: &[String],
+     pairing_bytes: &[u8],
+     bundle_id: &str,
+ ) -> anyhow::Result<()> {
+-    let (mut handle, mut handshake) =
+-        open_cdtunnel_preferring_mdns(device_ip, mdns_ip, pairing_bytes).await?;
++    let (mut handle, mut handshake) = open_cdtunnel_any(device_ips, pairing_bytes).await?;
+ 
+     let mut instproxy = InstallationProxyClient::connect_rsd(&mut handle, &mut handshake)
+         .await
+         .map_err(|e| anyhow::anyhow!("InstallationProxy connect failed: {e:?}"))?;
+ 
+-    info!("Uninstalling {bundle_id} from {device_ip}");
++    info!("Uninstalling {bundle_id}");
+     instproxy
+         .uninstall(bundle_id, None)
+         .await
+@@ -177,7 +204,8 @@ pub async fn fetch_device_identity(
+     device_ip: &str,
+     pairing_bytes: &[u8],
+ ) -> anyhow::Result<(String, String)> {
+-    let (mut handle, mut handshake) = open_cdtunnel(device_ip, pairing_bytes).await?;
++    let (mut handle, mut handshake) =
++        open_cdtunnel(device_ip, pairing_bytes, CONNECT_TIMEOUT_LAST).await?;
+ 
+     let mut lockdown = handshake
+         .connect::<LockdownClient>(&mut handle)
+@@ -203,18 +231,28 @@ pub async fn fetch_device_identity(
+     Ok((udid, name))
+ }
+ 
+-/// TCP-level reachability check on port 49152. Returns round-trip ms.
+-pub async fn tcp_ping(device_ip: &str, mdns_ip: Option<&str>) -> anyhow::Result<u64> {
+-    let ip = mdns_ip.filter(|&m| m != device_ip).unwrap_or(device_ip);
+-    let start = std::time::Instant::now();
+-    tokio::time::timeout(
+-        std::time::Duration::from_secs(5),
+-        tokio::net::TcpStream::connect((ip, 49152u16)),
+-    )
+-    .await
+-    .map_err(|_| anyhow::anyhow!("TCP connect to {ip}:49152 timed out"))?
+-    .map_err(|e| anyhow::anyhow!("TCP connect to {ip}:49152 failed: {e}"))?;
+-    Ok(start.elapsed().as_millis() as u64)
++/// TCP-level reachability check on port 49152, over the same addresses and in
++/// the same order as a real connection. Returns the address that answered and
++/// its round-trip ms.
++pub async fn tcp_ping(device_ips: &[String]) -> anyhow::Result<(String, u64)> {
++    let mut errors: Vec<String> = Vec::new();
++    for (i, ip) in device_ips.iter().enumerate() {
++        let start = std::time::Instant::now();
++        let attempt = tokio::time::timeout(
++            connect_timeout_for(i, device_ips.len()),
++            tokio::net::TcpStream::connect((ip.as_str(), 49152u16)),
++        )
++        .await;
++        match attempt {
++            Ok(Ok(_)) => return Ok((ip.clone(), start.elapsed().as_millis() as u64)),
++            Ok(Err(e)) => errors.push(format!("TCP connect to {ip}:49152 failed: {e}")),
++            Err(_) => errors.push(format!("TCP connect to {ip}:49152 timed out")),
++        }
++    }
++    if errors.is_empty() {
++        anyhow::bail!("Device has no IP address configured");
++    }
++    Err(anyhow::anyhow!("{}", errors.join("; ")))
+ }
+ 
+ /// Parse a pairing plist to confirm it is structurally valid.
+@@ -539,8 +577,7 @@ pub async fn install_ipa(
+     crypto: &Crypto,
+     apple_id: &str,
+     encrypted_spd: &[u8],
+-    device_ip: &str,
+-    mdns_ip: Option<&str>,
++    device_ips: &[String],
+     device_name: &str,
+     device_udid: &str,
+     encrypted_pairing: &[u8],
+@@ -565,8 +602,7 @@ pub async fn install_ipa(
+         .decrypt(encrypted_pairing)
+         .map_err(|_| anyhow::anyhow!("Failed to decrypt pairing file"))?;
+ 
+-    let (mut handle, mut handshake) =
+-        open_cdtunnel_preferring_mdns(device_ip, mdns_ip, &pairing_bytes).await?;
++    let (mut handle, mut handshake) = open_cdtunnel_any(device_ips, &pairing_bytes).await?;
+ 
+     let team = sideloader
+         .get_team()
+@@ -690,8 +726,7 @@ pub async fn refresh_provisioning_profile(
+     crypto: &Crypto,
+     apple_id: &str,
+     encrypted_spd: &[u8],
+-    device_ip: &str,
+-    mdns_ip: Option<&str>,
++    device_ips: &[String],
+     encrypted_pairing: &[u8],
+     bundle_id: &str,
+     anisette_url: &str,
+@@ -730,8 +765,7 @@ pub async fn refresh_provisioning_profile(
+         .decrypt(encrypted_pairing)
+         .map_err(|_| anyhow::anyhow!("Failed to decrypt pairing file"))?;
+ 
+-    let (mut handle, mut handshake) =
+-        open_cdtunnel_preferring_mdns(device_ip, mdns_ip, &pairing_bytes).await?;
++    let (mut handle, mut handshake) = open_cdtunnel_any(device_ips, &pairing_bytes).await?;
+ 
+     info!("Connecting Misagent");
+     let mut misagent = MisagentClient::connect_rsd(&mut handle, &mut handshake)

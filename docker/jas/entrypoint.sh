@@ -68,10 +68,11 @@ EOF
 #
 # jas lee _server/anisette_url UNA sola vez, al arrancar, y si no existe usa
 # un servidor publico. Para que use el nuestro la fila tiene que estar puesta
-# antes de que arranque el binario. Todas las migraciones de jas son
-# CREATE TABLE IF NOT EXISTS, asi que crear esta tabla por adelantado no
-# rompe nada. Solo se hace con la base de datos recien creada, para no pisar
-# la URL si algun dia la cambias desde Ajustes.
+# antes de que arranque el binario. La migracion que crea esta tabla es un
+# CREATE TABLE IF NOT EXISTS, asi que crearla por adelantado no rompe nada
+# (la 002, la de la IP secundaria, solo toca devices). Solo se hace con la
+# base de datos recien creada, para no pisar la URL si algun dia la cambias
+# desde Ajustes.
 # ---------------------------------------------------------------------------
 if [ ! -f "$DB_PATH" ]; then
   echo "[entrypoint] base de datos nueva, apuntando al anisette $ANISETTE_URL"

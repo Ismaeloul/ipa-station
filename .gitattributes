@@ -4,3 +4,5 @@
 Dockerfile    text eol=lf
 *.yml         text eol=lf
 *.toml        text eol=lf
+# git apply rechaza un parche con CRLF contra fuentes en LF.
+*.patch       text eol=lf

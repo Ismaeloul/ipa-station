@@ -63,60 +63,33 @@ tres huecos de apps** que permite Apple.
 
 ## Parte A — Compilar las imágenes
 
-jas no publica imagen de Docker, así que la construimos nosotros. Y la
-construimos **en el propio Umbrel**: nada de registros externos, nada de
-cuentas de terceros. Las imágenes nacen y viven en el NAS.
-
-Por SSH:
-
-```bash
-git clone https://github.com/Ismaeloul/ipa-station.git
-cd ipa-station
-bash scripts/build-on-umbrel.sh
-```
-
-Tarda entre **40 y 90 minutos** en el N300: jas es Rust más WebAssembly y hay
-que compilar también `cargo-leptos`. Lánzalo con `nohup` o `tmux` si no quieres
-depender de que aguante la sesión SSH:
-
-```bash
-sudo nohup bash scripts/build-on-umbrel.sh > ~/build.log 2>&1 &
-```
-
-Compila con 4 hilos de los 8 para que Jellyfin, Immich y AceStream sigan
-respondiendo mientras tanto. Si prefieres ir a saco:
-`bash scripts/build-on-umbrel.sh 0.1.0 8`.
-
-El tercer argumento recompila una sola imagen — `todo` (por defecto),
-`anisette` o `jas`. Mover un commit del anisette son minutos; volver a
-compilar jas por gusto es casi una hora:
-
-```bash
-bash scripts/build-on-umbrel.sh 0.1.1 4 anisette
-```
-
-El script también levanta un **registro Docker local** en el propio NAS y
-publica ahí las imágenes:
+jas no publica imagen de Docker, así que la construimos nosotros. Lo hace
+**GitHub Actions** (`.github/workflows/build-images.yml`) y las deja en
+`ghcr.io`, que es público:
 
 ```
-localhost:5000/ipa-station/jas:0.1.0
-localhost:5000/ipa-station/anisette-v3-server:0.1.0
+ghcr.io/ismaeloul/ipa-station-jas
+ghcr.io/ismaeloul/ipa-station-anisette
 ```
 
-**Por qué hace falta ese registro.** Umbrel no arranca la app con un
-`docker compose up` a secas: antes hace un `docker pull` de cada `image:` del
-compose, uno a uno, y si alguno falla aborta la instalación. Ese pull **ignora
-`pull_policy: never`** (está en `umbreld: apps/app.ts` → `pull()`, y
-`utilities/docker-pull.ts` rechaza al primer error). O sea que no basta con
-tener la imagen en local: tiene que existir un registro del que bajarla.
+El Umbrel solo hace `docker pull`. No hace falta SSH ni `sudo`.
 
-El registro está atado a `127.0.0.1`, así que no se expone a la red, y Docker
-acepta `localhost` como registro inseguro sin configurar nada. Sigue siendo
-todo local: nada sale del NAS.
+El workflow salta solo al subir cualquier cambio en `docker/` y también se
+puede lanzar a mano desde la pestaña *Actions*. La etiqueta de cada imagen la
+lee del compose de la app (`umbrel/ismaeloul-ipa-station/docker-compose.yml`),
+así que **sacar una versión nueva** es:
 
-Ese contenedor (`ipa-station-registry`) tiene que quedarse encendido — Umbrel
-descarga de él cada vez que instala, actualiza o recrea la app. Arranca solo
-con Docker.
+1. Subir la versión de la imagen en ese compose y hacer el cambio en `docker/`.
+2. `git push`. jas tarda unos 20-30 minutos la primera vez; el anisette, unos
+   pocos.
+3. Copiar el digest que imprime el workflow (`...@sha256:...`) al compose, para
+   que la app instale exactamente esa imagen.
+
+**Compilar en el NAS, como plan B.** `scripts/build-on-umbrel.sh` sigue ahí:
+compila en el propio Umbrel (40-90 minutos, con `sudo`) y publica en un
+registro local, `localhost:5000/ipa-station/...`. Solo sirve si el compose
+apunta a ese registro en vez de a `ghcr.io`; úsalo si GitHub no está
+disponible o quieres probar una imagen sin publicarla.
 
 > **Sobre las versiones fijadas.** Los dos Dockerfile clavan un commit concreto
 > de upstream (`JAS_REF` y `ANISETTE_REF`). jas no tiene releases y su `master`

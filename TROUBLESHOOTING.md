@@ -347,8 +347,24 @@ fechas. La ventana es deslizante: se van liberando solos.
 `false`.
 
 Umbrel hace un `docker pull` de cada imagen antes de arrancar la app, y ese
-pull ignora `pull_policy`. Si el registro local está parado, no hay de dónde
-bajarlas y la instalación aborta.
+pull ignora `pull_policy`. Si alguna no se puede bajar, la instalación aborta.
+
+Las imágenes viven en `ghcr.io`. Prueba el pull a mano en el Umbrel con la
+línea `image:` del compose:
+
+```bash
+sudo docker pull ghcr.io/ismaeloul/ipa-station-jas:<version>
+```
+
+- **`denied` o `unauthorized`:** el paquete está privado. En GitHub: tu perfil
+  → *Packages* → el paquete → *Package settings* → *Change visibility* →
+  *Public*.
+- **`manifest unknown`:** esa versión no se ha compilado. Mira la pestaña
+  *Actions* del repo: el workflow *Build images* tiene que haber terminado en
+  verde para esa versión.
+
+**Si compilaste en el NAS (plan B)** el compose apunta a
+`localhost:5000/...` y lo que falla es el registro local:
 
 ```bash
 docker ps -f name=ipa-station-registry
@@ -384,7 +400,8 @@ lanzar `bash scripts/build-on-umbrel.sh`.
 
 ## La compilación falla
 
-Se compila en el NAS, así que los logs están en `~/build.log`.
+En GitHub, los logs están en la pestaña *Actions* del repo, workflow *Build
+images*. Si compilas en el NAS (plan B), están en `~/build.log`.
 
 - **Se queda sin espacio:** Rust más WASM comen bastante disco. Libera y
   reintenta; `docker system prune -f` recupera lo de builds anteriores.

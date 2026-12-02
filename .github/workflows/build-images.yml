@@ -26,12 +26,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # servicio: nombre de la imagen en el compose, sin registro.
           - nombre: jas
-            servicio: jas
             contexto: docker/jas
           - nombre: anisette
-            servicio: anisette-v3-server
             contexto: docker/anisette
 
     steps:
@@ -40,10 +37,10 @@ jobs:
       - name: Leer la version del compose
         id: version
         run: |
-          v=$(sed -n 's|^ *image: .*[/-]${{ matrix.servicio }}:\([0-9][0-9.]*\).*|\1|p' \
+          v=$(sed -n 's|^ *image: ghcr.io/ismaeloul/ipa-station-${{ matrix.nombre }}:\([0-9][0-9.]*\).*|\1|p' \
                 umbrel/ismaeloul-ipa-station/docker-compose.yml | head -1)
           if [ -z "$v" ]; then
-            echo "No se encuentra la version de ${{ matrix.servicio }} en el compose" >&2
+            echo "No se encuentra la version de ipa-station-${{ matrix.nombre }} en el compose" >&2
             exit 1
           fi
           echo "v=$v" >> "$GITHUB_OUTPUT"

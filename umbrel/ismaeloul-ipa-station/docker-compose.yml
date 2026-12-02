@@ -42,10 +42,12 @@ services:
     mem_limit: 512m
 
   jas:
-    # 0.1.2 = isideload con reintentos ante el 429 que Apple devuelve al azar
-    # en el login desde septiembre de 2026, y la cuenta se guarda aunque el
-    # login tarde mas de lo que espera la web (docker/jas/patches del repo).
-    image: localhost:5000/ipa-station/jas:0.1.2
+    # 0.1.3 = dos IPs por dispositivo (principal y secundaria: prueba la
+    # primera y, si no contesta en 3 s, la segunda) y boton para volver a
+    # iniciar sesion en una cuenta sin borrarla. Sigue llevando lo de 0.1.2:
+    # reintentos ante el 429 de Apple en el login y la cuenta se guarda aunque
+    # el login tarde mas de lo que espera la web (docker/jas/patches del repo).
+    image: localhost:5000/ipa-station/jas:0.1.3
     container_name: ismaeloul-ipa-station_jas_1
     restart: unless-stopped
     depends_on:
@@ -70,8 +72,9 @@ services:
       # contenedor y el kernel mata el proceso a mitad de la instalacion.
       JAS_WORKER_THREADS: "1"
       # mDNS necesita multicast, que no cruza la red bridge de Umbrel. El
-      # iPhone se registra con IP fija (reserva DHCP en el router) y jas
-      # conecta al 49152, que es fijo: el descubrimiento no hace falta.
+      # iPhone se registra con IP fija (reserva DHCP en el router, mas la de
+      # Tailscale como secundaria si se quiere) y jas conecta al 49152, que
+      # es fijo: el descubrimiento no hace falta.
       JAS_MDNS_ENABLED: "false"
     volumes:
       # Base de datos, clave de cifrado e IPAs guardados para el refresco.

@@ -37,8 +37,10 @@ releaseNotes: >-
 
   En Accounts hay un boton "Sign In Again" por cuenta para cuando Apple
   caduca la sesion: pide solo la contrasena (y el codigo si hace falta) y
-  cambia el token sin tocar equipo, certificados ni apps. Hay que recompilar
-  la imagen de jas en el NAS.
+  cambia el token sin tocar equipo, certificados ni apps.
+
+  Las imagenes se descargan ya compiladas de ghcr.io: actualizar no
+  requiere compilar nada en el NAS.
 developer: Ismaeloul
 website: https://github.com/Ismaeloul
 dependencies: []

@@ -159,16 +159,33 @@ bash scripts/check-umbrel.sh
 
 ## Parte C — Preparar el iPhone
 
-### C.1 — Darle una IP fija
+### C.1 — Darle una IP fija (y, si quieres, una segunda)
 
-jas guarda la IP del iPhone y siempre le conecta ahí. Si el router se la cambia,
-deja de encontrarlo.
+jas no busca el iPhone: guarda su IP y le conecta ahí. Si el router se la
+cambia, deja de encontrarlo.
 
 1. En el iPhone: **Ajustes → Wi-Fi → (i) en tu red → Dirección Wi-Fi privada →
    Fija**. Con "Rotativa" el router lo ve como un aparato distinto cada pocos
    días y la reserva no agarra.
 2. En el router: reserva DHCP para el iPhone. Apunta la IP, por ejemplo
    `192.168.1.50`.
+
+Con solo esa IP el panel encuentra el teléfono **en casa y nada más**. Cada
+dispositivo admite una segunda IP, y lo normal es que sea la de **Tailscale**:
+
+3. Opcional: con Tailscale instalado en el iPhone y en el Umbrel, apunta la IP
+   de Tailscale del teléfono (la `100.x.y.z` que sale en la app). Con ella el
+   panel lo alcanza también en cualquier otra Wi-Fi, siempre que Tailscale
+   esté encendido en el iPhone.
+
+Hacen falta las dos porque cada una falla donde la otra aguanta: la de casa
+no existe fuera de casa, y la de Tailscale deja de contestar en cuanto apagas
+Tailscale en el teléfono, aunque estés en el salón.
+
+> **Con datos móviles no hay nada que hacer.** iOS cierra el puerto 49152
+> cuando el iPhone no está en una Wi-Fi, con Tailscale o sin él. No es algo
+> que se arregle desde el servidor: las instalaciones y los refrescos esperan
+> a que vuelva a haber Wi-Fi.
 
 ### C.2 — Generar el fichero de emparejamiento
 
@@ -195,13 +212,34 @@ Ya puedes desenchufar el cable. No vuelve a hacer falta.
 ### D.1 — Dar de alta el iPhone
 
 **Devices → añadir dispositivo**: le pones la IP (`192.168.1.50`) y subes el
-`.plist`. jas se conecta y rellena solo el nombre y el UDID del teléfono.
+`.plist`. jas se conecta y rellena solo el nombre y el UDID del teléfono. Esa
+IP queda como **principal**, y el alta se hace contra ella: el iPhone tiene que
+contestar ahí en ese momento.
 
 Si falla aquí, comprueba la conexión desde el propio Umbrel:
 
 ```bash
 bash scripts/check-umbrel.sh 192.168.1.50
 ```
+
+La segunda IP se pone después, en la ficha del dispositivo (**Devices →
+Manage**), dentro de *Device Management*:
+
+- **Primary IP** — la que se prueba primero en cada conexión.
+- **Secondary IP (fallback)** — la que se prueba si la principal falla o no
+  contesta en 3 segundos.
+
+Cada botón abre su campo con **Save** y **Clear**. *Clear* en la secundaria la
+quita; en la principal asciende la secundaria a principal, porque un
+dispositivo no puede quedarse sin ninguna. Cuál va en cada sitio es cosa tuya:
+pon de principal la red donde el teléfono pasa más tiempo, que así casi nunca
+se espera el fallback.
+
+Vale para todo lo que habla con el iPhone: la comprobación de estado, instalar,
+refrescar, el temporizador de las 2 horas y *Sync from device*. Arriba, junto al
+nombre, salen las dos IPs y la etiqueta de estado dice cuál ha contestado:
+`Online via primary IP 192.168.1.50 (4ms)` o `Online via secondary IP
+100.x.y.z (38ms)`.
 
 ### D.2 — Añadir el Apple ID
 
@@ -212,6 +250,12 @@ La contraseña se usa solo en ese momento y **no se guarda en ningún sitio**. L
 único que queda en la base de datos es el token de sesión, cifrado con AES-256.
 La clave de cifrado se genera sola en el primer arranque y vive en
 `data/secret.key`, dentro del volumen de la app.
+
+Ese token caduca cuando Apple quiere (`Developer error 1100: Your session has
+expired`). Para renovarlo no hay que borrar la cuenta: en la fila de la cuenta,
+**Sign In Again** pide solo la contraseña —y el código si Apple lo manda— y
+cambia el token. El equipo, los certificados, los App IDs y las apps enlazadas
+a la cuenta se quedan como estaban.
 
 ### D.3 — Instalar tu primer IPA
 

@@ -97,15 +97,34 @@ Ojo con dos cosas:
 ## El iPhone no responde
 
 **Síntomas:** al registrar el dispositivo o al instalar, `TCP connect to
-<ip>:49152 timed out`.
+<ip>:49152 timed out`. Si el dispositivo tiene dos IPs el error las nombra a
+las dos, separadas por punto y coma: se probó la principal, luego la
+secundaria, y no contestó ninguna.
 
-Diagnóstico en un comando, desde el Umbrel:
+Diagnóstico en un comando, desde el Umbrel (una IP cada vez):
 
 ```bash
 bash scripts/check-umbrel.sh 192.168.1.50
 ```
 
-Causas por probabilidad:
+Antes de mirar el router, dos casos que no son una avería:
+
+- **El iPhone está fuera de casa.** La IP de casa solo existe en tu Wi-Fi.
+  Fuera, el panel lo encuentra únicamente por la IP de Tailscale, si se la
+  has puesto como segunda IP (README, partes C.1 y D.1) y Tailscale está
+  encendido en el teléfono. Y al revés: con solo la IP de Tailscale, apagar
+  Tailscale en el iPhone lo deja ilocalizable también en casa.
+- **El iPhone va con datos móviles.** iOS cierra el puerto 49152 fuera de una
+  Wi-Fi, con Tailscale o sin él. No tiene arreglo desde el servidor: hay que
+  esperar a que vuelva a una Wi-Fi.
+
+La etiqueta de estado de la ficha del dispositivo dice por cuál contesta
+(`Online via primary IP …` / `Online via secondary IP …`). Si sale siempre por
+la secundaria, cada conexión está esperando 3 segundos de más: dales la vuelta
+(*Clear* en **Primary IP** asciende la secundaria, y luego pones la otra en
+**Secondary IP**).
+
+Causas por probabilidad, ya en la Wi-Fi de casa:
 
 1. **Le ha cambiado la IP.** La más común. Mira la IP real en el iPhone
    (**Ajustes → Wi-Fi → (i)**) y compárala con la que tiene el panel. Si no
@@ -183,8 +202,9 @@ bash scripts/build-on-umbrel.sh 0.1.1 4 anisette
 ```
 
 Son minutos, no hace falta tocar jas. Luego actualiza la app desde la tienda
-de Umbrel y vuelve a iniciar sesión con el Apple ID: el token viejo ya estaba
-caducado de todos modos.
+de Umbrel y vuelve a iniciar sesión con el Apple ID (**Accounts → Sign In
+Again** en la fila de la cuenta): el token viejo ya estaba caducado de todos
+modos.
 
 La máquina ya provisionada sigue valiendo: el cambio es solo la cabecera que
 se manda, no los datos que genera el anisette.
@@ -212,9 +232,37 @@ Si lo borras de ahí, Apple revoca esa sesión al instante. El panel empieza a
 dar `Developer error 1100: Your session has expired` y el refresco automático
 deja de funcionar, aunque la contraseña sea correcta y no hayas tocado nada.
 
-**Arreglo:** volver a iniciar sesión en el panel. Aparecerá un MacBook Pro
-nuevo en la lista de dispositivos — **ese es IPA Station, déjalo ahí**. Si
-vuelves a borrarlo, vuelve a pasar lo mismo.
+**Arreglo:** volver a iniciar sesión en el panel, con **Sign In Again** en la
+fila de la cuenta (sección siguiente). Aparecerá un MacBook Pro nuevo en la
+lista de dispositivos — **ese es IPA Station, déjalo ahí**. Si vuelves a
+borrarlo, vuelve a pasar lo mismo.
+
+---
+
+## La sesión del Apple ID ha caducado
+
+**Síntomas:** instalar, refrescar, *App IDs* o *Export LC Cert* fallan con
+
+```
+Developer error 1100: Your session has expired. Please log in.
+```
+
+Lo que guarda el panel no es la contraseña sino un token de sesión, y Apple
+lo caduca cuando le parece: al borrar el "MacBook" de la cuenta (arriba), al
+cambiar la contraseña, o sin motivo visible.
+
+**Arreglo:** **Accounts → Sign In Again** en la fila de esa cuenta. Pide solo
+la contraseña —el correo ya está puesto— y el código de 6 dígitos si Apple lo
+manda. Al terminar cambia el token y nada más: la cuenta, su equipo, los
+certificados, los App IDs y las apps que tenías enlazadas siguen igual, y el
+refresco automático vuelve a funcionar sin reinstalar nada.
+
+No hace falta **Remove** y volver a darla de alta. Si aun así lo haces, las
+apps instaladas pierden el enlace con la cuenta y dejan de refrescarse solas
+hasta que las reinstales.
+
+Es el mismo login que el alta, así que le afectan igual el 503 y el 429 de
+las secciones de al lado.
 
 ---
 

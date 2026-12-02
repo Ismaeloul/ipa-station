@@ -29,7 +29,7 @@ services:
 
   # El panel web: firma, instala y refresca.
   jas:
-    image: ghcr.io/ismaeloul/ipa-station-jas:0.1.3@sha256:2c156176775c447b3d0302f2e66e8a618bbd1e5e5f855b1fd5acfaf4e77fb606
+    image: ghcr.io/ismaeloul/ipa-station-jas:0.1.4
     container_name: ipa-station_jas
     restart: unless-stopped
     depends_on:
@@ -40,6 +40,8 @@ services:
         condition: service_started
     environment:
       ANISETTE_URL: "http://anisette:6969"
+      ANISETTE_CLIENT_INFO: "<MacBookPro18,3> <Mac OS X;14.6;23G80> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+      ANISETTE_USER_AGENT: "akd/1.0 CFNetwork/1498.700.2 Darwin/23.6.0"
       # Opcional: si lo defines en .env manda sobre la clave autogenerada.
       JAS_SECRET_KEY: "${JAS_SECRET_KEY:-}"
       # Cada cuanto revisa si algo esta a punto de caducar, y con cuantos

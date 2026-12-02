@@ -52,11 +52,26 @@ ENV CARGO_BUILD_JOBS=${CARGO_JOBS}
 # solo los 429, esperando 1, 2, 4, 8 y 16 s, en el login, en la bolsa de URLs
 # y en las peticiones del 2FA. Cualquier otro codigo llega igual que antes.
 ARG ISIDELOAD_REF=c380f27f93bccf5bc5cce2a7cef62479207cc012
+#
+# Segundo parche a isideload, por el cierre de Apple de octubre de 2026: Apple
+# compara la plataforma que se anuncia con la de la libreria que genera los
+# codigos del anisette. El anisette-v3-server usa la de Android y se anuncia
+# como Mac, asi que ya no sirve para iniciar sesion (-80045 / -22410), se
+# anuncie como se anuncie. Hace falta un anisette con libreria de macOS, y
+# este parche es lo que permite cambiar de servidor sin romper nada:
+#   - el estado del anisette queda ligado al servidor que lo provisiono; al
+#     cambiar la URL en Ajustes se provisiona de cero en vez de reutilizar una
+#     maquina que el servidor nuevo no reconoce;
+#   - la identidad que se manda a Apple (X-Mme-Client-Info y User-Agent) se
+#     puede fijar con ANISETTE_CLIENT_INFO y ANISETTE_USER_AGENT. Apple
+#     contesta 503 a "macOS;..." y rechaza el 2FA a Macs anteriores a 13.1, y
+#     lo que anuncia cada servidor va por detras de esos cambios.
 COPY patches/isideload-429-retry.patch /tmp/isideload-429-retry.patch
+COPY patches/isideload-anisette-server.patch /tmp/isideload-anisette-server.patch
 RUN git clone https://github.com/jkcoxson/isideload.git /isideload \
  && cd /isideload \
  && git checkout "${ISIDELOAD_REF}" \
- && git apply /tmp/isideload-429-retry.patch \
+ && git apply /tmp/isideload-429-retry.patch  && git apply /tmp/isideload-anisette-server.patch \
  && printf '\n[patch."https://github.com/jkcoxson/isideload"]\nisideload = { path = "/isideload/isideload" }\n' >> /src/Cargo.toml
 
 # Compilar isideload solo, antes que jas: si el parche no compila, el build

@@ -146,6 +146,60 @@ y no cuesta nada probarlo.
 
 ---
 
+## Apple rechaza el inicio de sesión desde octubre de 2026
+
+**Síntomas:** al iniciar sesión o pulsar *Sign In Again* sale un
+`503 Service Temporarily Unavailable` de `gsa.apple.com`, o un
+`-80045` / `-22410` ("This action cannot be completed"). La sesión que tenías
+sigue funcionando hasta que caduca; lo que no se puede es abrir una nueva.
+
+**Qué pasa.** Son dos cierres de Apple encadenados:
+
+1. El borde de `gsa.apple.com` contesta 503 a cualquier identidad escrita
+   `<macOS;...>`. La misma escrita `<Mac OS X;...>` pasa.
+2. Desde el 12 de octubre Apple compara la plataforma que se anuncia con la de
+   la librería que genera los códigos del anisette. El `anisette-v3-server`
+   que trae la app usa la librería de Apple Music para Android, y Apple ya no
+   da servicio de Apple ID a Android. Con ese servidor no hay identidad que
+   valga:
+
+   | Anisette | Identidad anunciada | Apple responde |
+   | --- | --- | --- |
+   | el de la app (Android) | `macOS;13.1` | 503 |
+   | el de la app (Android) | `Mac OS X;13.1` | `-22410` |
+   | el de la app (Android) | Android | 503 en `gsa`, 403 en `gsd` |
+   | `ani.jkcoxson.com` (macOS) | `Mac OS X;10.12.6` o `14.6` | acepta |
+
+   Medido el 2-dic-2026 con un `o=init` de una cuenta inventada: "acepta" es
+   el error normal de cuenta inexistente (`-20970`), o sea que Apple ha dado
+   por buenos el anisette y la identidad.
+
+**Arreglo** (hace falta jas 0.1.4, app 0.1.7):
+
+1. **Settings → Anisette Server** → `https://ani.jkcoxson.com` → *Save*.
+   Es el servidor público del autor de jas, con librería de macOS. También
+   vale `https://ani.iloader.app`.
+2. **Accounts → Sign In Again** en la fila de la cuenta. La primera vez
+   provisiona una máquina nueva contra ese servidor; en **Apple ID →
+   Dispositivos** aparecerá un Mac nuevo, que es IPA Station.
+
+La identidad que se manda a Apple ya no es la que anuncie el servidor: sale de
+`ANISETTE_CLIENT_INFO` y `ANISETTE_USER_AGENT` en el compose (un MacBook Pro
+con macOS 14.6). Si Apple vuelve a mover la línea, se cambia ahí sin recompilar.
+
+**Lo que implica usar un servidor de terceros.** Ese servidor recibe el
+estado de máquina del anisette (`adi.pb` y un identificador) cada vez que el
+panel necesita cabeceras, y hace de puente con Apple al provisionar. No ve el
+Apple ID, la contraseña, el código 2FA ni el token de sesión: eso va directo
+del NAS a Apple. A cambio, si ese servidor se cae, el panel no puede firmar ni
+refrescar hasta que vuelva o pongas otro.
+
+El contenedor `anisette` de la app se queda arrancado pero sin uso. Para
+volver a tenerlo todo en casa haría falta un anisette propio con la librería
+de macOS o de Windows, que hoy no existe empaquetado para Linux.
+
+---
+
 ## Apple responde 503 al iniciar sesión
 
 **Síntomas:** el panel no deja entrar con el Apple ID y el error termina en

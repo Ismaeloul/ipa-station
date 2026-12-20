@@ -55,7 +55,7 @@ services:
     # hablar con el iPhone y publica /ota/<token>/manifest.plist y app.ipa,
     # que el telefono baja por el HTTPS del servicio tailscale de abajo.
     # 0.1.5 = firma con certificado propio y panel nuevo.
-    image: ghcr.io/ismaeloul/ipa-station-jas:0.1.7
+    image: ghcr.io/ismaeloul/ipa-station-jas:0.1.7@sha256:c77943819badbbb499133b2896c0e1765851dc09f85d394135798d0a98cdc93d
     container_name: ismaeloul-ipa-station_jas_1
     restart: unless-stopped
     depends_on:

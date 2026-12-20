@@ -29,7 +29,7 @@ services:
 
   # El panel web: firma, instala y refresca.
   jas:
-    image: ghcr.io/ismaeloul/ipa-station-jas:0.1.5
+    image: ghcr.io/ismaeloul/ipa-station-jas:0.1.5@sha256:dbc268ca5290a21043cb28d157ebb84907c29ccdec3f40bb4bbc7c1d5b78b997
     container_name: ipa-station_jas
     restart: unless-stopped
     depends_on:

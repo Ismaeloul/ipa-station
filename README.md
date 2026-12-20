@@ -216,7 +216,7 @@ nombre, salen las dos IPs y la etiqueta de estado dice cuál ha contestado:
 
 ### D.2 — Añadir el Apple ID
 
-**Accounts → añadir cuenta**. Correo y contraseña; cuando Apple pida el código
+**Signing → Add Apple ID**. Correo y contraseña; cuando Apple pida el código
 de 6 dígitos, sale un campo en la misma página para meterlo.
 
 La contraseña se usa solo en ese momento y **no se guarda en ningún sitio**. Lo
@@ -268,9 +268,49 @@ Si el NAS pasa un par de días apagado no pasa nada: con 3 días de margen sobre
 **LiveContainer** corre varias apps dentro de un único hueco. El panel te da lo
 que necesita:
 
-**Accounts → Export LC Cert** te descarga el certificado de desarrollo como
+**Signing → Export LC Cert** te descarga el certificado de desarrollo como
 fichero `.p` con su contraseña al lado. Renómbralo a `.p12` desde la app
 Archivos del iPhone y impórtalo en LiveContainer.
+
+---
+
+## Firmar con un certificado propio
+
+Además del Apple ID gratuito, el panel firma con un certificado que ya tengas:
+un `.p12` con su `.mobileprovision` (de una cuenta de desarrollador de pago o
+de un servicio que te los venda). Los dos caminos conviven y se elige en cada
+instalación.
+
+| | Apple ID gratuito | Certificado propio |
+|---|---|---|
+| Duración | 7 días, el servidor refirma solo | Hasta que caduque el perfil (suele ser un año) |
+| Apps a la vez | 3 | Las que cubra el perfil |
+| Habla con Apple al firmar | Sí (anisette, App IDs) | No |
+| Qué puede romperlo | Sesión caducada, 429, cambios de Apple | Que Apple revoque el certificado |
+
+**Darlo de alta:** *Signing → Certificates → Add certificate*. Subes el `.p12`,
+el `.mobileprovision` y escribes la contraseña del `.p12`. El panel comprueba
+que la contraseña abre el fichero y que ese certificado es el del perfil antes
+de guardar nada; el `.p12` y la contraseña quedan cifrados con la misma clave
+que el token del Apple ID.
+
+**Instalar:** en la ficha del dispositivo sueltas el IPA y en *Sign with*
+eliges el certificado. El resto es igual: firma en el servidor y envío al
+iPhone por la red (casa o Tailscale), sin cable.
+
+Tres cosas que el panel te enseña y conviene saber de antemano:
+
+- **El perfil lista dispositivos.** Si el UDID de tu iPhone no está dentro, la
+  instalación se rechaza antes de empezar, con el UDID en el mensaje.
+- **El App ID del perfil puede ser un comodín o uno solo.** Con comodín (`*`)
+  cada app conserva su identificador y caben todas. Con un App ID explícito,
+  todo lo que firmes se instala bajo ese identificador: cada app sustituye a la
+  anterior en el teléfono y pierde sus extensiones. La tarjeta del certificado
+  lo avisa.
+- **"Para siempre" es hasta la fecha del perfil.** No hay refresco semanal,
+  pero el perfil caduca y Apple puede revocar el certificado antes. Cuando
+  tengas uno nuevo, súbelo y pulsa *Refresh* en la app: vuelve a firmar el IPA
+  guardado.
 
 ---
 

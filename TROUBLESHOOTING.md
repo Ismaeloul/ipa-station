@@ -179,7 +179,7 @@ sigue funcionando hasta que caduca; lo que no se puede es abrir una nueva.
 1. **Settings → Anisette Server** → `https://ani.jkcoxson.com` → *Save*.
    Es el servidor público del autor de jas, con librería de macOS. También
    vale `https://ani.iloader.app`.
-2. **Accounts → Sign In Again** en la fila de la cuenta. La primera vez
+2. **Signing → Sign In Again** en la fila de la cuenta. La primera vez
    provisiona una máquina nueva contra ese servidor; en **Apple ID →
    Dispositivos** aparecerá un Mac nuevo, que es IPA Station.
 
@@ -256,7 +256,7 @@ bash scripts/build-on-umbrel.sh 0.1.1 4 anisette
 ```
 
 Son minutos, no hace falta tocar jas. Luego actualiza la app desde la tienda
-de Umbrel y vuelve a iniciar sesión con el Apple ID (**Accounts → Sign In
+de Umbrel y vuelve a iniciar sesión con el Apple ID (**Signing → Sign In
 Again** en la fila de la cuenta): el token viejo ya estaba caducado de todos
 modos.
 
@@ -305,7 +305,7 @@ Lo que guarda el panel no es la contraseña sino un token de sesión, y Apple
 lo caduca cuando le parece: al borrar el "MacBook" de la cuenta (arriba), al
 cambiar la contraseña, o sin motivo visible.
 
-**Arreglo:** **Accounts → Sign In Again** en la fila de esa cuenta. Pide solo
+**Arreglo:** **Signing → Sign In Again** en la fila de esa cuenta. Pide solo
 la contraseña —el correo ya está puesto— y el código de 6 dígitos si Apple lo
 manda. Al terminar cambia el token y nada más: la cuenta, su equipo, los
 certificados, los App IDs y las apps que tenías enlazadas siguen igual, y el
@@ -376,7 +376,7 @@ otro para salir de la ventana mala.
 Apple deja **10 App IDs por semana** en las cuentas gratuitas. Cada app nueva
 gasta uno. Los refrescos de las que ya tienes **no gastan**.
 
-En **Accounts → App IDs** ves los que has usado y el máximo del equipo, con sus
+En **Signing → App IDs** ves los que has usado y el máximo del equipo, con sus
 fechas. La ventana es deslizante: se van liberando solos.
 
 ---
@@ -493,3 +493,36 @@ Esto borra dispositivos, cuentas, IPAs guardados **y la clave de cifrado**.
 Habrá que volver a subir el fichero de emparejamiento y a iniciar sesión. Las
 apps que ya estén en el iPhone siguen funcionando hasta que caduque su
 certificado.
+
+---
+
+## Certificado propio (.p12 + .mobileprovision)
+
+**"Could not open the .p12 (wrong password?)"** al añadirlo: la contraseña no
+es la del fichero. Es la que te dio quien emitió el certificado, no la del
+Apple ID. El panel no guarda nada hasta que la contraseña abre el `.p12`.
+
+**"The certificate in the .p12 is not the one this provisioning profile was
+issued for"**:
+el `.p12` y el `.mobileprovision` no son pareja. Pasa al mezclar ficheros de
+dos compras o de dos renovaciones; sube los dos del mismo paquete.
+
+**"The provisioning profile of ... does not include this device"** al instalar: el
+UDID del iPhone no está en el perfil. Un perfil ad hoc solo vale para los
+dispositivos que lleva dentro; el mensaje trae el UDID que falta para que lo
+compares con el que diste al comprarlo.
+
+**La app se instala pero sustituye a la anterior**: el perfil tiene un App ID
+explícito, no un comodín. Todo lo firmado con él sale con ese identificador,
+así que iOS lo trata como la misma app. La tarjeta del certificado lo avisa en
+amarillo. Para tener varias apps a la vez hace falta un perfil con comodín
+(`TEAMID.*`) o un perfil por app.
+
+**La app se instala y no abre ("ya no está disponible")**: Apple ha revocado
+el certificado, o el perfil ha caducado. El servidor no puede saberlo de
+antemano: firma en local, sin preguntar a Apple. Sube el certificado nuevo en
+**Signing** y pulsa *Refresh* en la app para refirmar el IPA guardado.
+
+**Notificaciones, iCloud o inicio de sesión con Apple no funcionan** en una
+app firmada así: esos permisos salen del perfil, no de la app. Si el perfil no
+los lleva, la app arranca sin ellos.

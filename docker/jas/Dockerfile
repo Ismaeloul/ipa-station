@@ -66,12 +66,21 @@ ARG ISIDELOAD_REF=c380f27f93bccf5bc5cce2a7cef62479207cc012
 #     puede fijar con ANISETTE_CLIENT_INFO y ANISETTE_USER_AGENT. Apple
 #     contesta 503 a "macOS;..." y rechaza el 2FA a Macs anteriores a 13.1, y
 #     lo que anuncia cada servidor va por detras de esos cambios.
+#
+# Tercer parche a isideload: firmar con un certificado propio (.p12 mas su
+# .mobileprovision) en vez de con uno pedido a Apple con el Apple ID. Es un
+# modulo nuevo, sideload/custom.rs, que no toca el camino gratuito: lee el
+# perfil, comprueba que el .p12 es el suyo y firma con los entitlements del
+# perfil. No habla con Apple, asi que no hay App IDs ni caducidad semanal.
 COPY patches/isideload-429-retry.patch /tmp/isideload-429-retry.patch
 COPY patches/isideload-anisette-server.patch /tmp/isideload-anisette-server.patch
+COPY patches/isideload-custom-cert.patch /tmp/isideload-custom-cert.patch
 RUN git clone https://github.com/jkcoxson/isideload.git /isideload \
  && cd /isideload \
  && git checkout "${ISIDELOAD_REF}" \
- && git apply /tmp/isideload-429-retry.patch  && git apply /tmp/isideload-anisette-server.patch \
+ && git apply /tmp/isideload-429-retry.patch \
+ && git apply /tmp/isideload-anisette-server.patch \
+ && git apply /tmp/isideload-custom-cert.patch \
  && printf '\n[patch."https://github.com/jkcoxson/isideload"]\nisideload = { path = "/isideload/isideload" }\n' >> /src/Cargo.toml
 
 # Compilar isideload solo, antes que jas: si el parche no compila, el build
@@ -115,6 +124,27 @@ RUN cd /src && git apply /tmp/jas-dual-ip.patch
 # los mismos ficheros.
 COPY patches/jas-account-relogin.patch /tmp/jas-account-relogin.patch
 RUN cd /src && git apply /tmp/jas-account-relogin.patch
+
+# Certificados propios y panel nuevo. Dos cosas en un parche porque tocan las
+# mismas vistas:
+#   - En Signing se sube un .p12 con su .mobileprovision y su contrasena (se
+#     guardan cifrados, como el token del Apple ID). Al instalar se elige con
+#     que firmar: un Apple ID gratuito o un certificado. Las apps firmadas con
+#     certificado no entran en el refresco de las 2 horas y caducan cuando
+#     caduca el perfil. Trae la migracion 003 (tabla signing_certs y columna
+#     apps.cert_id); lo que ya habia instalado se queda como estaba.
+#   - El panel es el diseno hecho en Stitch: barra lateral, Dashboard con
+#     tarjetas, ficha del dispositivo con zona para soltar el IPA y Signing a
+#     dos columnas. Se llama IPA Station; "Accounts" pasa a ser "Signing".
+#     Las vistas llevan clases de Tailwind y style/main.scss es el CSS ya
+#     generado (aqui no hace falta Node): si se tocan las clases, se regenera
+#     con el comando que hay en la cabecera de style/tailwind.config.js.
+# Va el ultimo porque se apoya en los tres de arriba.
+COPY patches/jas-custom-cert-redesign.patch /tmp/jas-custom-cert-redesign.patch
+RUN cd /src && git apply /tmp/jas-custom-cert-redesign.patch
+# El icono de pestana de jas se quita: el parche trae public/favicon.svg con el
+# de IPA Station (un .ico es binario y no viaja en un parche de texto).
+RUN rm -f /src/public/favicon.ico
 
 RUN cargo leptos build --release
 

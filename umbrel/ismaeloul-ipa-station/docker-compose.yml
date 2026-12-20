@@ -51,11 +51,11 @@ services:
     # iniciar sesion en una cuenta sin borrarla. Sigue llevando lo de 0.1.2:
     # reintentos ante el 429 de Apple en el login y la cuenta se guarda aunque
     # el login tarde mas de lo que espera la web (docker/jas/patches del repo).
-    # 0.1.6 = instalacion desde Safari (OTA): firma con el certificado sin
+    # 0.1.7 = instalacion desde Safari (OTA) y Library: firma con el certificado sin
     # hablar con el iPhone y publica /ota/<token>/manifest.plist y app.ipa,
     # que el telefono baja por el HTTPS del servicio tailscale de abajo.
     # 0.1.5 = firma con certificado propio y panel nuevo.
-    image: ghcr.io/ismaeloul/ipa-station-jas:0.1.6
+    image: ghcr.io/ismaeloul/ipa-station-jas:0.1.7
     container_name: ismaeloul-ipa-station_jas_1
     restart: unless-stopped
     depends_on:

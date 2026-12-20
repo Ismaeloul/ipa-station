@@ -37,7 +37,7 @@ index 0000000..8d47c1b
 +  <path d="M128 172 L96 132 h64 Z" fill="#ADC6FF"/>
 +</svg>
 diff --git a/src/app/components/mod.rs b/src/app/components/mod.rs
-index cf6ed87..8526278 100644
+index cf6ed87..2308896 100644
 --- a/src/app/components/mod.rs
 +++ b/src/app/components/mod.rs
 @@ -1,5 +1,7 @@
@@ -48,7 +48,7 @@ index cf6ed87..8526278 100644
  /// Formats a remaining duration (in seconds) as a single rounded-up unit:
  /// days while >= 1 day, then hours while >= 1 hour, then minutes while >= 1
  /// minute, then seconds. Always rounds up (e.g. 6.1 days -> "7d", 5.9 days ->
-@@ -37,3 +39,233 @@ pub fn confirm(message: &str) -> bool {
+@@ -37,3 +39,287 @@ pub fn confirm(message: &str) -> bool {
          false
      }
  }
@@ -282,8 +282,62 @@ index cf6ed87..8526278 100644
 +        format!("{} KB", bytes.div_ceil(1024))
 +    }
 +}
++
++/// Name of the file just picked in a file input.
++#[cfg(target_arch = "wasm32")]
++pub fn picked_file_name(e: &leptos::ev::Event) -> Option<String> {
++    use wasm_bindgen::JsCast;
++    let input = e.target()?.dyn_into::<web_sys::HtmlInputElement>().ok()?;
++    Some(input.files()?.get(0)?.name())
++}
++
++/// Posts the file chosen in the input `input_id` to `/ota/upload` as it is,
++/// without reading it into the page. `progress` gets the percentage sent so
++/// far and `done` the upload's id.
++#[cfg(target_arch = "wasm32")]
++pub fn upload_input_file(
++    input_id: &str,
++    progress: impl Fn(u32) + 'static,
++    done: impl Fn(Result<String, String>) + 'static,
++) {
++    use wasm_bindgen::closure::Closure;
++    use wasm_bindgen::JsValue;
++
++    let cb = Closure::<dyn FnMut(JsValue)>::new(move |v: JsValue| {
++        let text = v.as_string().unwrap_or_default();
++        if let Some(pct) = text.strip_prefix("p:") {
++            progress(pct.parse().unwrap_or(0));
++        } else if let Some(id) = text.strip_prefix("ok:") {
++            done(Ok(id.to_string()));
++        } else {
++            done(Err(text.trim_start_matches("err:").to_string()));
++        }
++    });
++    // XMLHttpRequest and not fetch: it is the one that reports upload progress.
++    let run = js_sys::Function::new_with_args(
++        "inputId, cb",
++        "const input = document.getElementById(inputId);
++         const file = input && input.files && input.files[0];
++         if (!file) { cb('err:Choose an .ipa file first'); return; }
++         const xhr = new XMLHttpRequest();
++         xhr.open('POST', '/ota/upload');
++         xhr.upload.onprogress = (e) => {
++           if (e.lengthComputable) cb('p:' + Math.floor((e.loaded / e.total) * 100));
++         };
++         xhr.onload = () => {
++           const t = xhr.responseText;
++           if (xhr.status >= 200 && xhr.status < 300) cb('ok:' + t);
++           else cb('err:' + (t || ('Upload failed (' + xhr.status + ')')));
++         };
++         xhr.onerror = () => cb('err:Upload failed. Check the connection and try again.');
++         xhr.send(file);",
++    );
++    let _ = run.call2(&JsValue::NULL, &JsValue::from_str(input_id), cb.as_ref());
++    // Called many times, for as long as the upload lasts.
++    cb.forget();
++}
 diff --git a/src/app/mod.rs b/src/app/mod.rs
-index b1950bc..b02afe2 100644
+index b1950bc..52638f9 100644
 --- a/src/app/mod.rs
 +++ b/src/app/mod.rs
 @@ -2,6 +2,8 @@ pub mod components;
@@ -304,7 +358,7 @@ index b1950bc..b02afe2 100644
                  <AutoReload options=options.clone() />
                  <HydrationScripts options />
                  <MetaTags />
-@@ -29,45 +33,107 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
+@@ -29,45 +33,114 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
  #[component]
  pub fn App() -> impl IntoView {
      provide_meta_context();
@@ -355,22 +409,27 @@ index b1950bc..b02afe2 100644
 +                            "IPA Station"
 +                        </span>
 +                    </div>
-+                    <button
-+                        type="button"
++                    // A label for the checkbox below, so the menu opens even
++                    // before the page has finished loading its scripts.
++                    <label
++                        for="nav-toggle"
 +                        aria-label="Toggle navigation"
-+                        aria-expanded=move || nav_open.get().to_string()
-+                        class="inline-flex items-center justify-center w-9 h-9 rounded bg-surface-container-low border border-outline-variant text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors"
-+                        on:click=move |_| nav_open.update(|v| *v = !*v)
++                        class="inline-flex items-center justify-center w-10 h-10 rounded bg-surface-container-low border border-outline-variant text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer"
 +                    >
 +                        <Icon name="menu" class="w-[18px] h-[18px]" />
-+                    </button>
++                    </label>
 +                </header>
++                <input
++                    id="nav-toggle"
++                    type="checkbox"
++                    class="peer sr-only"
++                    prop:checked=nav_open
++                    on:change=move |e| nav_open.set(event_target_checked(&e))
++                />
 +
 +                // Left sidebar navigation
 +                <aside
-+                    class="md:flex md:w-60 shrink-0 bg-surface border-b md:border-b-0 md:border-r border-outline-variant md:min-h-screen md:sticky md:top-0 md:h-screen flex-col justify-between p-5"
-+                    class:hidden=move || !nav_open.get()
-+                    class:flex=move || nav_open.get()
++                    class="hidden peer-checked:flex md:flex md:w-60 shrink-0 bg-surface border-b md:border-b-0 md:border-r border-outline-variant md:min-h-screen md:sticky md:top-0 md:h-screen flex-col justify-between p-5"
 +                >
 +                    <div class="flex flex-col gap-6">
 +                        <div class="hidden md:flex items-center justify-between px-2">
@@ -389,6 +448,7 @@ index b1950bc..b02afe2 100644
 +                        >
 +                            <NavItem href="/" icon="space_dashboard" label="Dashboard" />
 +                            <NavItem href="/devices" icon="smartphone" label="Devices" />
++                            <NavItem href="/library" icon="deployed_code" label="Library" />
 +                            <NavItem href="/accounts" icon="verified_user" label="Signing" />
 +                            <NavItem href="/queue" icon="sync" label="Queue" />
 +                            <NavItem href="/settings" icon="tune" label="Settings" />
@@ -412,6 +472,7 @@ index b1950bc..b02afe2 100644
 +                        <Route path=StaticSegment("") view=pages::dashboard::Dashboard />
 +                        <Route path=StaticSegment("devices") view=pages::devices::Devices />
 +                        <Route path=path!("/devices/:id") view=pages::device_detail::DeviceDetail />
++                        <Route path=StaticSegment("library") view=pages::library::Library />
 +                        <Route path=StaticSegment("accounts") view=pages::accounts::Accounts />
 +                        <Route path=StaticSegment("queue") view=pages::queue::Queue />
 +                        <Route path=StaticSegment("settings") view=pages::settings::Settings />
@@ -442,7 +503,7 @@ index b1950bc..b02afe2 100644
  #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
  pub struct DeviceInfo {
      pub id: String,
-@@ -135,6 +201,37 @@ pub struct AppInfo {
+@@ -135,6 +208,53 @@ pub struct AppInfo {
      pub installed_at: Option<i64>,
      pub last_refreshed: Option<i64>,
      pub refresh_enabled: bool,
@@ -477,10 +538,26 @@ index b1950bc..b02afe2 100644
 +    pub bundle_id: String,
 +    pub version: Option<String>,
 +    pub size: u64,
++    /// Name of the certificate it was signed with.
++    pub signer: String,
++    pub created_at: i64,
++}
++
++#[cfg(feature = "ssr")]
++fn ota_build(meta: crate::server::ota::OtaMeta) -> OtaBuild {
++    OtaBuild {
++        token: meta.token,
++        name: meta.name,
++        bundle_id: meta.bundle_id,
++        version: meta.version,
++        size: meta.size,
++        signer: meta.signer,
++        created_at: meta.created_at,
++    }
  }
  
  #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-@@ -208,6 +305,10 @@ pub async fn dashboard_summary() -> Result<Vec<DeviceSummary>, ServerFnError> {
+@@ -208,6 +328,10 @@ pub async fn dashboard_summary() -> Result<Vec<DeviceSummary>, ServerFnError> {
      let window_secs = state.config.scheduler.refresh_window_days * 86400;
      let now = chrono::Utc::now().timestamp();
  
@@ -491,7 +568,7 @@ index b1950bc..b02afe2 100644
      let mut out = Vec::with_capacity(devices.len());
      for d in devices {
          let apps = db::list_apps_for_device(&state.db, &d.id)
-@@ -226,7 +327,14 @@ pub async fn dashboard_summary() -> Result<Vec<DeviceSummary>, ServerFnError> {
+@@ -226,7 +350,14 @@ pub async fn dashboard_summary() -> Result<Vec<DeviceSummary>, ServerFnError> {
              app_count += 1;
  
              let last_event = app.last_refreshed.unwrap_or(installed).max(installed);
@@ -507,7 +584,7 @@ index b1950bc..b02afe2 100644
              let remaining = expires_at - now;
  
              if remaining <= 0 {
-@@ -791,10 +899,16 @@ pub async fn list_apps(device_id: String) -> Result<Vec<AppInfo>, ServerFnError>
+@@ -791,10 +922,16 @@ pub async fn list_apps(device_id: String) -> Result<Vec<AppInfo>, ServerFnError>
      let rows = db::list_apps_for_device(&state.db, &device_id)
          .await
          .map_err(|e| ServerFnError::new(e.to_string()))?;
@@ -524,7 +601,15 @@ index b1950bc..b02afe2 100644
              id: r.id,
              device_id: r.device_id,
              bundle_id: r.bundle_id,
-@@ -899,13 +1013,40 @@ pub async fn install_ipa(
+@@ -869,7 +1006,6 @@ pub async fn install_ipa(
+         db, sideload,
+         state::{AppState, JobKind, JobRequest},
+     };
+-    use base64::Engine;
+     use leptos::prelude::use_context;
+ 
+     let state = use_context::<AppState>().ok_or_else(|| ServerFnError::new("No state"))?;
+@@ -899,22 +1035,47 @@ pub async fn install_ipa(
              ))
          })?;
  
@@ -572,7 +657,17 @@ index b1950bc..b02afe2 100644
      if account_exists == 0 {
          return Err(ServerFnError::new(format!(
              "Account '{account_id}' not found in DB"
-@@ -958,7 +1099,7 @@ pub async fn install_ipa(
+         )));
+     }
+ 
+-    let ipa_bytes = base64::engine::general_purpose::STANDARD
+-        .decode(&ipa_bytes_b64)
+-        .map_err(|e| ServerFnError::new(format!("Invalid IPA data: {e}")))?;
++    let ipa_bytes = ipa_from_field(&state, ipa_bytes_b64).await?;
+ 
+     if ipa_bytes.is_empty() {
+         return Err(ServerFnError::new(
+@@ -958,7 +1119,7 @@ pub async fn install_ipa(
          &info.display_name,
          info.version.as_deref(),
          ipa_path.as_deref(),
@@ -581,7 +676,7 @@ index b1950bc..b02afe2 100644
      )
      .await
      .map_err(|e| ServerFnError::new(format!("upsert_app failed: {e}")))?;
-@@ -973,7 +1114,8 @@ pub async fn install_ipa(
+@@ -973,7 +1134,8 @@ pub async fn install_ipa(
          job_id: job_id.clone(),
          app_id,
          device_id: device_id.clone(),
@@ -591,17 +686,34 @@ index b1950bc..b02afe2 100644
          kind: JobKind::Install {
              ipa_path: ipa_for_job,
          },
-@@ -988,6 +1130,55 @@ pub async fn install_ipa(
+@@ -988,6 +1150,84 @@ pub async fn install_ipa(
      Ok(job_id)
  }
  
++/// The IPA a form sent: "upload:<id>" for a file posted to `/ota/upload`, or
++/// the file itself in base64, which is how it used to travel.
++#[cfg(feature = "ssr")]
++async fn ipa_from_field(
++    state: &crate::server::state::AppState,
++    field: String,
++) -> Result<Vec<u8>, ServerFnError> {
++    use base64::Engine;
++    if let Some(id) = field.strip_prefix("upload:") {
++        return crate::server::ota::take_upload(state, id)
++            .await
++            .map_err(|e| ServerFnError::new(e.to_string()));
++    }
++    base64::engine::general_purpose::STANDARD
++        .decode(&field)
++        .map_err(|e| ServerFnError::new(format!("Invalid IPA data: {e}")))
++}
++
 +/// Signs an IPA with an uploaded certificate and keeps it for the phone to
 +/// download: no device is contacted. `cert_id` may carry the "cert:" prefix
 +/// the install form uses.
 +#[server]
 +pub async fn sign_for_ota(cert_id: String, ipa_bytes_b64: String) -> Result<OtaBuild, ServerFnError> {
 +    use crate::server::{db, ota, state::AppState};
-+    use base64::Engine;
 +    use leptos::prelude::use_context;
 +
 +    let state = use_context::<AppState>().ok_or_else(|| ServerFnError::new("No state"))?;
@@ -617,10 +729,7 @@ index b1950bc..b02afe2 100644
 +        )));
 +    }
 +
-+    let ipa_bytes = base64::engine::general_purpose::STANDARD
-+        .decode(&ipa_bytes_b64)
-+        .map_err(|e| ServerFnError::new(format!("Invalid IPA data: {e}")))?;
-+    drop(ipa_bytes_b64);
++    let ipa_bytes = ipa_from_field(&state, ipa_bytes_b64).await?;
 +    if ipa_bytes.get(..4) != Some(&[0x50, 0x4B, 0x03, 0x04]) {
 +        return Err(ServerFnError::new(
 +            "File does not look like a valid IPA (wrong magic bytes)",
@@ -635,19 +744,34 @@ index b1950bc..b02afe2 100644
 +            let line: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
 +            ServerFnError::new(line.join(" "))
 +        })?;
-+    Ok(OtaBuild {
-+        token: meta.token,
-+        name: meta.name,
-+        bundle_id: meta.bundle_id,
-+        version: meta.version,
-+        size: meta.size,
-+    })
++    Ok(ota_build(meta))
++}
++
++/// The apps signed and kept for installing from Safari, newest first.
++#[server]
++pub async fn list_library() -> Result<Vec<OtaBuild>, ServerFnError> {
++    use crate::server::{ota, state::AppState};
++    use leptos::prelude::use_context;
++
++    let state = use_context::<AppState>().ok_or_else(|| ServerFnError::new("No state"))?;
++    Ok(ota::list(&state).await.into_iter().map(ota_build).collect())
++}
++
++#[server]
++pub async fn delete_library_item(token: String) -> Result<(), ServerFnError> {
++    use crate::server::{ota, state::AppState};
++    use leptos::prelude::use_context;
++
++    let state = use_context::<AppState>().ok_or_else(|| ServerFnError::new("No state"))?;
++    ota::delete(&state, &token)
++        .await
++        .map_err(|e| ServerFnError::new(e.to_string()))
 +}
 +
  #[server]
  pub async fn refresh_app(app_id: String) -> Result<String, ServerFnError> {
      use crate::server::{
-@@ -1007,9 +1198,17 @@ pub async fn refresh_app(app_id: String) -> Result<String, ServerFnError> {
+@@ -1007,9 +1247,17 @@ pub async fn refresh_app(app_id: String) -> Result<String, ServerFnError> {
          return Err(ServerFnError::new("No stored IPA, cannot refresh"));
      }
  
@@ -668,7 +792,7 @@ index b1950bc..b02afe2 100644
  
      let job_id = uuid::Uuid::new_v4().to_string();
      db::insert_job(&state.db, &job_id, &app_id, "refresh")
-@@ -1023,6 +1222,7 @@ pub async fn refresh_app(app_id: String) -> Result<String, ServerFnError> {
+@@ -1023,6 +1271,7 @@ pub async fn refresh_app(app_id: String) -> Result<String, ServerFnError> {
              app_id,
              device_id: app.device_id,
              account_id,
@@ -676,7 +800,7 @@ index b1950bc..b02afe2 100644
              kind: JobKind::Refresh,
          })
          .await
-@@ -1067,6 +1267,7 @@ pub async fn refresh_device(device_id: String) -> Result<usize, ServerFnError> {
+@@ -1067,6 +1316,7 @@ pub async fn refresh_device(device_id: String) -> Result<usize, ServerFnError> {
              app_id: app.id.clone(),
              device_id: app.device_id.clone(),
              account_id,
@@ -684,7 +808,7 @@ index b1950bc..b02afe2 100644
              kind: JobKind::Refresh,
          };
  
-@@ -1494,3 +1695,123 @@ pub async fn set_anisette_url(url: String) -> Result<(), ServerFnError> {
+@@ -1494,3 +1744,123 @@ pub async fn set_anisette_url(url: String) -> Result<(), ServerFnError> {
      *state.anisette_url.write().await = url;
      Ok(())
  }
@@ -2556,7 +2680,7 @@ index 98cff45..bb998a6 100644
 -    Some(parts.join(", "))
  }
 diff --git a/src/app/pages/device_detail.rs b/src/app/pages/device_detail.rs
-index 28cb6eb..01c17e9 100644
+index 28cb6eb..31777ee 100644
 --- a/src/app/pages/device_detail.rs
 +++ b/src/app/pages/device_detail.rs
 @@ -1,31 +1,37 @@
@@ -3041,8 +3165,9 @@ index 28cb6eb..01c17e9 100644
      view! {
 -        <div class="page">
 +        <div class="max-w-6xl mx-auto flex flex-col gap-8">
-+            {
-+                view! {
+             {
+                 view! {
+-                    <Suspense fallback=|| view! { <p class="loading">"Loading device…"</p> }>
 +                    <header class="flex flex-col gap-4 pb-6 border-b border-outline-variant">
 +                        <A
 +                            href="/"
@@ -3124,9 +3249,8 @@ index 28cb6eb..01c17e9 100644
 +                    .into_any()
 +            }
 +
-             {
-                 view! {
--                    <Suspense fallback=|| view! { <p class="loading">"Loading device…"</p> }>
++            {
++                view! {
 +                    <InstallForm
 +                        device_id=Signal::derive(device_id)
 +                        on_install=move || apps.refetch()
@@ -3195,10 +3319,9 @@ index 28cb6eb..01c17e9 100644
                                          view! {
 -                                            <p class="error">"Device error: " {e.to_string()}</p>
 +                                            <div class=ALERT_ERROR>"Sync error: " {e.to_string()}</div>
-                                         }
-                                             .into_any()
-                                     }
--                                    Ok(dev) => {
++                                        }
++                                            .into_any()
++                                    }
 +                                })
 +                        }}
 +                        {move || {
@@ -3211,6 +3334,16 @@ index 28cb6eb..01c17e9 100644
 +                                            .into_any()
 +                                    }
 +                                    Ok(n) => {
++                                        view! {
++                                            <div class=ALERT_SUCCESS>
++                                                {n} " refresh job" {if n == 1 { "" } else { "s" }}
++                                                " queued."
++                                            </div>
+                                         }
+                                             .into_any()
+                                     }
+-                                    Ok(dev) => {
++                                    Err(e) => {
                                          view! {
 -                                            <div class="page-header">
 -                                                <h1>{dev.name.clone()}</h1>
@@ -3235,9 +3368,8 @@ index 28cb6eb..01c17e9 100644
 -                                                <ConnectionBadge device_id=Signal::derive(
 -                                                    device_id,
 -                                                ) />
-+                                            <div class=ALERT_SUCCESS>
-+                                                {n} " refresh job" {if n == 1 { "" } else { "s" }}
-+                                                " queued."
++                                            <div class=ALERT_ERROR>
++                                                "Refresh error: " {e.to_string()}
                                              </div>
 -                                            <div class="card">
 -                                                <table class="info-table">
@@ -3271,14 +3403,6 @@ index 28cb6eb..01c17e9 100644
 -                                                        </tr>
 -                                                    </tbody>
 -                                                </table>
-+                                        }
-+                                            .into_any()
-+                                    }
-+                                    Err(e) => {
-+                                        view! {
-+                                            <div class=ALERT_ERROR>
-+                                                "Refresh error: " {e.to_string()}
-+                                            </div>
 +                                        }
 +                                            .into_any()
 +                                    }
@@ -3375,7 +3499,7 @@ index 28cb6eb..01c17e9 100644
                  }
                      .into_any()
              }
-@@ -521,307 +762,221 @@ pub fn DeviceDetail() -> impl IntoView {
+@@ -521,307 +762,226 @@ pub fn DeviceDetail() -> impl IntoView {
                      <DeviceManagementCard
                          device_id=Signal::derive(device_id)
                          on_device_changed=Callback::new(move |_| device.refetch())
@@ -3866,20 +3990,29 @@ index 28cb6eb..01c17e9 100644
 +    let origin = RwSignal::new(String::new());
 +    Effect::new(move |_| origin.set(crate::app::components::page_origin()));
  
-     let ipa_b64 = RwSignal::new(String::new());
+-    let ipa_b64 = RwSignal::new(String::new());
++    // The IPA stays in the file input until a button sends it: reading it into
++    // the page would not fit in a phone's memory.
++    let has_file = RwSignal::new(false);
++    let uploading = RwSignal::new(false);
++    let upload_pct = RwSignal::new(0u32);
++    let upload_error = RwSignal::<Option<String>>::new(None);
      let file_status = RwSignal::new(String::new());
 +    // An Apple account id, or "cert:<id>" for an uploaded certificate.
      let account_id = RwSignal::new(String::new());
      let store = RwSignal::new(true);
      let active_job = RwSignal::<Option<String>>::new(None);
-@@ -833,108 +988,257 @@ fn InstallForm(device_id: Signal<String>, #[prop(into)] on_install: Callback<()>
+@@ -832,109 +992,355 @@ fn InstallForm(device_id: Signal<String>, #[prop(into)] on_install: Callback<()>
+         }
      });
  
-     let can_submit = move || !ipa_b64.get().is_empty() && !account_id.get().is_empty();
+-    let can_submit = move || !ipa_b64.get().is_empty() && !account_id.get().is_empty();
++    let can_submit = move || has_file.get() && !account_id.get().is_empty() && !uploading.get();
 +    // Signing for Safari needs no device, only a certificate.
 +    let can_ota = move || {
-+        !ipa_b64.get().is_empty()
++        has_file.get()
 +            && account_id.get().starts_with("cert:")
++            && !uploading.get()
 +            && !ota_action.pending().get()
 +    };
  
@@ -3902,14 +4035,16 @@ index 28cb6eb..01c17e9 100644
 +            <label class="border border-dashed border-outline-variant hover:border-primary bg-surface-container-lowest rounded-md p-8 flex flex-col items-center justify-center gap-2 text-center cursor-pointer transition-colors">
 +                <input
 +                    type="file"
++                    id="ipa-file"
 +                    accept=".ipa"
 +                    class="sr-only"
 +                    on:change=move |e| {
 +                        #[cfg(target_arch = "wasm32")]
-+                        crate::app::components::read_input_file_b64(e, ipa_b64, file_status);
-+                        #[cfg(not(target_arch = "wasm32"))]
 +                        {
-+                            let _ = e;
++                            let name = crate::app::components::picked_file_name(&e);
++                            has_file.set(name.is_some());
++                            file_status.set(name.unwrap_or_default());
++                            upload_error.set(None);
                          }
 -                    }>
 -                        {move || {
@@ -3935,6 +4070,30 @@ index 28cb6eb..01c17e9 100644
 -                                                })
 -                                                .collect_view()}
 -                                        </select>
+-                                    }
+-                                })
+-                        }}
+-                    </Suspense>
+-                </label>
+-                <label class="form-field">
+-                    "IPA File"
+-                    <input
+-                        type="file"
+-                        accept=".ipa"
+-                        on:change=move |e| {
+-                            #[cfg(target_arch = "wasm32")]
+-                            read_file_b64(e, ipa_b64, file_status);
+-                            #[cfg(not(target_arch = "wasm32"))]
+-                            {
+-                                let _ = e;
+-                            }
++                        #[cfg(not(target_arch = "wasm32"))]
++                        {
++                            let _ = e;
+                         }
+-                    /> <small>{file_status}</small>
+-                </label>
+-                <label class="form-field checkbox">
 +                    }
 +                />
 +                <div class="w-11 h-11 rounded-md bg-surface-container-high border border-outline-variant flex items-center justify-center text-primary mb-1">
@@ -3969,27 +4128,7 @@ index 28cb6eb..01c17e9 100644
 +                                                "Signing"
 +                                            </A> "."
 +                                        </p>
-                                     }
--                                })
--                        }}
--                    </Suspense>
--                </label>
--                <label class="form-field">
--                    "IPA File"
--                    <input
--                        type="file"
--                        accept=".ipa"
--                        on:change=move |e| {
--                            #[cfg(target_arch = "wasm32")]
--                            read_file_b64(e, ipa_b64, file_status);
--                            #[cfg(not(target_arch = "wasm32"))]
--                            {
--                                let _ = e;
--                            }
--                        }
--                    /> <small>{file_status}</small>
--                </label>
--                <label class="form-field checkbox">
++                                    }
 +                                        .into_any();
 +                                }
 +                                view! {
@@ -4071,16 +4210,34 @@ index 28cb6eb..01c17e9 100644
 +                            if !can_ota() {
 +                                return;
 +                            }
-+                            ota_action
-+                                .dispatch(crate::app::SignForOta {
-+                                    cert_id: account_id.get_untracked(),
-+                                    ipa_bytes_b64: ipa_b64.get_untracked(),
-+                                });
++                            uploading.set(true);
++                            upload_pct.set(0);
++                            upload_error.set(None);
++                            #[cfg(target_arch = "wasm32")]
++                            crate::app::components::upload_input_file(
++                                "ipa-file",
++                                move |pct| upload_pct.set(pct),
++                                move |sent| {
++                                    uploading.set(false);
++                                    match sent {
++                                        Ok(id) => {
++                                            ota_action
++                                                .dispatch(crate::app::SignForOta {
++                                                    cert_id: account_id.get_untracked(),
++                                                    ipa_bytes_b64: format!("upload:{id}"),
++                                                });
++                                        }
++                                        Err(e) => upload_error.set(Some(e)),
++                                    }
++                                },
++                            );
 +                        }
 +                    >
 +                        <Icon name="download" class="w-4 h-4" />
 +                        {move || {
-+                            if ota_action.pending().get() {
++                            if uploading.get() {
++                                "Uploading..."
++                            } else if ota_action.pending().get() {
 +                                "Signing..."
 +                            } else {
 +                                "Sign for Safari install"
@@ -4095,13 +4252,29 @@ index 28cb6eb..01c17e9 100644
 +                            if !can_submit() {
 +                                return;
 +                            }
-+                            install_action
-+                                .dispatch(InstallIpa {
-+                                    device_id: device_id.get_untracked(),
-+                                    account_id: account_id.get_untracked(),
-+                                    ipa_bytes_b64: ipa_b64.get_untracked(),
-+                                    store: store.get_untracked(),
-+                                });
++                            uploading.set(true);
++                            upload_pct.set(0);
++                            upload_error.set(None);
++                            #[cfg(target_arch = "wasm32")]
++                            crate::app::components::upload_input_file(
++                                "ipa-file",
++                                move |pct| upload_pct.set(pct),
++                                move |sent| {
++                                    uploading.set(false);
++                                    match sent {
++                                        Ok(id) => {
++                                            install_action
++                                                .dispatch(InstallIpa {
++                                                    device_id: device_id.get_untracked(),
++                                                    account_id: account_id.get_untracked(),
++                                                    ipa_bytes_b64: format!("upload:{id}"),
++                                                    store: store.get_untracked(),
++                                                });
++                                        }
++                                        Err(e) => upload_error.set(Some(e)),
++                                    }
++                                },
++                            );
 +                        }
 +                    >
 +                        "Install IPA"
@@ -4134,16 +4307,55 @@ index 28cb6eb..01c17e9 100644
 -                .get()
 -                .map(|r| match r {
 -                    Err(e) => {
--                        view! {
--                            <div class="alert alert-error">"Install error: " {e.to_string()}</div>
 +            {move || {
-+                ota_action
-+                    .value()
-+                    .get()
-+                    .map(|r| match r {
-+                        Err(e) => {
-+                            view! { <div class=ALERT_ERROR>"Signing error: " {e.to_string()}</div> }
-+                                .into_any()
++                let signing = ota_action.pending().get();
++                (uploading.get() || signing)
++                    .then(|| {
+                         view! {
+-                            <div class="alert alert-error">"Install error: " {e.to_string()}</div>
++                            <div class="animate-enter rounded-md bg-surface-container border border-primary/40 p-4 flex flex-col gap-2.5">
++                                <div class="flex items-center justify-between gap-3">
++                                    <span class="font-title text-title-md text-on-surface">
++                                        {move || {
++                                            if uploading.get() {
++                                                "Uploading the IPA"
++                                            } else {
++                                                "Signing on the server"
++                                            }
++                                        }}
++                                    </span>
++                                    <span class="font-mono text-mono-sm text-primary tabular-nums">
++                                        {move || {
++                                            if uploading.get() {
++                                                format!("{}%", upload_pct.get())
++                                            } else {
++                                                "100%".to_string()
++                                            }
++                                        }}
++                                    </span>
++                                </div>
++                                <div class="h-1.5 w-full rounded-full bg-surface-container-highest overflow-hidden">
++                                    <div
++                                        class="bar-running h-full rounded-full bg-primary-container transition-[width] duration-300 ease-out"
++                                        style=move || {
++                                            if uploading.get() {
++                                                format!("width:{}%", upload_pct.get().max(2))
++                                            } else {
++                                                "width:100%".to_string()
++                                            }
++                                        }
++                                    ></div>
++                                </div>
++                                <span class="font-body text-body-sm text-outline">
++                                    {move || {
++                                        if uploading.get() {
++                                            "Keep this page open until it finishes."
++                                        } else {
++                                            "This takes a moment for large apps."
++                                        }
++                                    }}
++                                </span>
++                            </div>
                          }
 -                            .into_any()
 -                    }
@@ -4153,6 +4365,22 @@ index 28cb6eb..01c17e9 100644
 -                    }
 -                })
 -        }}
++                    })
++            }}
++
++            {move || {
++                upload_error.get().map(|e| view! { <div class=ALERT_ERROR>{e}</div> })
++            }}
++
++            {move || {
++                ota_action
++                    .value()
++                    .get()
++                    .map(|r| match r {
++                        Err(e) => {
++                            view! { <div class=ALERT_ERROR>"Signing error: " {e.to_string()}</div> }
++                                .into_any()
++                        }
 +                        Ok(build) => {
 +                            let https = origin.get().starts_with("https://");
 +                            let link = crate::app::components::ota_install_link(
@@ -4188,7 +4416,7 @@ index 28cb6eb..01c17e9 100644
 +                                                    "Install on this iPhone"
 +                                                </a>
 +                                                <span class="font-body text-body-sm text-outline">
-+                                                    "Open this page in Safari on the iPhone and tap the button. The link works for 24 hours."
++                                                    "Open this page in Safari on the iPhone and tap the button. It also stays in Library until you remove it."
 +                                                </span>
 +                                            </div>
 +                                        }
@@ -4219,7 +4447,7 @@ index 28cb6eb..01c17e9 100644
  
          {move || {
              active_job
-@@ -948,43 +1252,23 @@ fn InstallForm(device_id: Signal<String>, #[prop(into)] on_install: Callback<()>
+@@ -948,43 +1354,23 @@ fn InstallForm(device_id: Signal<String>, #[prop(into)] on_install: Callback<()>
      }
  }
  
@@ -4277,7 +4505,7 @@ index 28cb6eb..01c17e9 100644
  #[component]
  fn JobProgress(
      job_id: String,
-@@ -1034,62 +1318,126 @@ fn JobProgress(
+@@ -1034,62 +1420,126 @@ fn JobProgress(
          }
      });
  
@@ -4482,6 +4710,421 @@ index 67ee6bb..3e08a9d 100644
              </section>
          </div>
      }
+diff --git a/src/app/pages/library.rs b/src/app/pages/library.rs
+new file mode 100644
+index 0000000..0f3562d
+--- /dev/null
++++ b/src/app/pages/library.rs
+@@ -0,0 +1,398 @@
++use leptos::prelude::*;
++
++use crate::app::components::{
++    confirm, format_date, human_size, ota_install_link, page_origin, Icon, ALERT_ERROR,
++    BTN_PRIMARY, BTN_TEXT_DANGER, CAPTION, CARD, COUNT, FILE_FIELD, H2, INPUT,
++};
++use crate::app::{list_certificates, list_library, DeleteLibraryItem, SignForOta};
++
++/// Apps signed once on the server and kept, so the phone only has to open
++/// this page in Safari and tap Install.
++#[component]
++pub fn Library() -> impl IntoView {
++    let items = Resource::new(|| (), |_| list_library());
++    let certs = Resource::new(|| (), |_| list_certificates());
++    let sign_action = ServerAction::<SignForOta>::new();
++    let delete_action = ServerAction::<DeleteLibraryItem>::new();
++
++    let cert_id = RwSignal::new(String::new());
++    let has_file = RwSignal::new(false);
++    let file_name = RwSignal::new(String::new());
++    let uploading = RwSignal::new(false);
++    let upload_pct = RwSignal::new(0u32);
++    let upload_error = RwSignal::<Option<String>>::new(None);
++    // Where the browser is looking at the panel from; known once hydrated.
++    let origin = RwSignal::new(String::new());
++    Effect::new(move |_| origin.set(page_origin()));
++
++    // With a single certificate there is nothing to choose.
++    Effect::new(move |_| {
++        if let Some(Ok(list)) = certs.get() {
++            if cert_id.get_untracked().is_empty() {
++                if let Some(first) = list.first() {
++                    cert_id.set(first.id.clone());
++                }
++            }
++        }
++    });
++
++    Effect::new(move |_| {
++        if sign_action.version().get() > 0 || delete_action.version().get() > 0 {
++            items.refetch();
++        }
++    });
++
++    let busy = move || uploading.get() || sign_action.pending().get();
++    let can_add = move || has_file.get() && !cert_id.get().is_empty() && !busy();
++    let count = move || items.get().and_then(|r| r.ok()).map(|l| l.len()).unwrap_or(0);
++
++    view! {
++        <div class="max-w-6xl mx-auto flex flex-col gap-8">
++            <header class="flex flex-col gap-1">
++                <h1 class="font-headline text-headline-lg text-on-surface">"Library"</h1>
++                <p class="font-body text-body-md text-on-surface-variant">
++                    "Sign your apps here once. On the iPhone, open this page in Safari and tap Install."
++                </p>
++            </header>
++
++            {move || {
++                let o = origin.get();
++                (!o.is_empty() && !o.starts_with("https://"))
++                    .then(|| {
++                        view! {
++                            <p class="rounded border border-warning/30 bg-warning-container/20 text-on-warning-container font-body text-body-sm px-3.5 py-2.5">
++                                "You can add apps from here, but iOS only installs from an HTTPS address it trusts. On the iPhone, open the panel through its Tailscale address (https://ipa-station.<your-tailnet>.ts.net)."
++                            </p>
++                        }
++                    })
++            }}
++
++            {
++                view! {
++                    <section class="flex flex-col gap-4">
++                        <div class="flex items-center justify-between">
++                            <h2 class=H2>"Ready to install"</h2>
++                            <span class=COUNT>
++                                <Transition>
++                                    {move || {
++                                        let n = count();
++                                        format!("{n} app{}", if n == 1 { "" } else { "s" })
++                                    }}
++                                </Transition>
++                            </span>
++                        </div>
++                        <Transition fallback=|| {
++                            view! { <p class="font-body text-body-sm text-outline">"Loading..."</p> }
++                        }>
++                            {move || {
++                                items
++                                    .get()
++                                    .map(|r| match r {
++                                        Err(e) => {
++                                            view! {
++                                                <p class="font-body text-body-sm text-error">
++                                                    {e.to_string()}
++                                                </p>
++                                            }
++                                                .into_any()
++                                        }
++                                        Ok(list) if list.is_empty() => {
++                                            view! {
++                                                <div class=format!(
++                                                    "{CARD} p-6 font-body text-body-sm text-outline",
++                                                )>
++                                                    "Nothing here yet. Add an .ipa below and it will be signed and kept for your iPhone."
++                                                </div>
++                                            }
++                                                .into_any()
++                                        }
++                                        Ok(list) => {
++                                            view! {
++                                                <div class="stagger grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
++                                                    {list
++                                                        .into_iter()
++                                                        .map(|item| {
++                                                            let token = item.token.clone();
++                                                            let delete_token = item.token.clone();
++                                                            let delete_msg = format!(
++                                                                "Remove \"{}\" from the library? Copies already installed keep working.",
++                                                                item.name,
++                                                            );
++                                                            let detail = format!(
++                                                                "{}{}",
++                                                                item
++                                                                    .version
++                                                                    .as_ref()
++                                                                    .map(|v| format!("v{v} · "))
++                                                                    .unwrap_or_default(),
++                                                                human_size(item.size),
++                                                            );
++                                                            view! {
++                                                                <article class=format!(
++                                                                    "{CARD} p-6 flex flex-col gap-4",
++                                                                )>
++                                                                    <header class="flex items-center gap-3 min-w-0">
++                                                                        <div class="w-10 h-10 shrink-0 rounded-md bg-surface-container-high border border-outline-variant flex items-center justify-center text-primary">
++                                                                            <Icon name="deployed_code" class="w-5 h-5" />
++                                                                        </div>
++                                                                        <div class="flex flex-col gap-0.5 min-w-0">
++                                                                            <h3 class="font-title text-title-md text-on-surface truncate">
++                                                                                {item.name.clone()}
++                                                                            </h3>
++                                                                            <span class="font-mono text-mono-sm text-outline">
++                                                                                {detail}
++                                                                            </span>
++                                                                        </div>
++                                                                    </header>
++                                                                    <div class="flex flex-col gap-1 bg-surface-container-lowest border border-outline-variant rounded p-3.5">
++                                                                        <span class=CAPTION>"Installs as"</span>
++                                                                        <span class="font-mono text-mono-sm text-on-surface break-all">
++                                                                            {item.bundle_id.clone()}
++                                                                        </span>
++                                                                        <span class=CAPTION>
++                                                                            "Signed with " {item.signer.clone()} " · "
++                                                                            {format_date(item.created_at)}
++                                                                        </span>
++                                                                    </div>
++                                                                    <footer class="flex items-center justify-between gap-3 pt-1">
++                                                                        {move || {
++                                                                            let o = origin.get();
++                                                                            if o.starts_with("https://") {
++                                                                                view! {
++                                                                                    <a class=BTN_PRIMARY href=ota_install_link(&o, &token)>
++                                                                                        <Icon name="download" class="w-4 h-4" />
++                                                                                        "Install"
++                                                                                    </a>
++                                                                                }
++                                                                                    .into_any()
++                                                                            } else {
++                                                                                view! {
++                                                                                    <span class=CAPTION>"Install from the HTTPS address"</span>
++                                                                                }
++                                                                                    .into_any()
++                                                                            }
++                                                                        }}
++                                                                        <button
++                                                                            type="button"
++                                                                            class=BTN_TEXT_DANGER
++                                                                            on:click=move |_| {
++                                                                                if confirm(&delete_msg) {
++                                                                                    delete_action
++                                                                                        .dispatch(DeleteLibraryItem {
++                                                                                            token: delete_token.clone(),
++                                                                                        });
++                                                                                }
++                                                                            }
++                                                                        >
++                                                                            "Remove"
++                                                                        </button>
++                                                                    </footer>
++                                                                </article>
++                                                            }
++                                                        })
++                                                        .collect_view()}
++                                                </div>
++                                            }
++                                                .into_any()
++                                        }
++                                    })
++                            }}
++                        </Transition>
++                    </section>
++                }
++                    .into_any()
++            }
++
++            {
++                view! {
++                    <section class=format!("{CARD} p-6 flex flex-col gap-5 max-w-2xl")>
++                        <div class="flex flex-col gap-1">
++                            <h2 class=H2>"Add an app"</h2>
++                            <p class="font-body text-body-sm text-on-surface-variant">
++                                "Best done from a computer: the .ipa is uploaded, signed with your certificate and kept here."
++                            </p>
++                        </div>
++
++                        <label class="flex flex-col gap-1.5 cursor-pointer">
++                            <span class="font-label text-label-lg text-on-surface">".ipa file"</span>
++                            <div class=FILE_FIELD>
++                                <span class="font-mono text-mono-sm text-outline truncate">
++                                    {move || {
++                                        let n = file_name.get();
++                                        if n.is_empty() { "Select an .ipa...".to_string() } else { n }
++                                    }}
++                                </span>
++                                <span class="font-label text-label-sm text-primary">"Browse"</span>
++                            </div>
++                            <input
++                                id="library-file"
++                                type="file"
++                                accept=".ipa"
++                                class="sr-only"
++                                on:change=move |e| {
++                                    #[cfg(target_arch = "wasm32")]
++                                    {
++                                        let name = crate::app::components::picked_file_name(&e);
++                                        has_file.set(name.is_some());
++                                        file_name.set(name.unwrap_or_default());
++                                        upload_error.set(None);
++                                    }
++                                    #[cfg(not(target_arch = "wasm32"))]
++                                    {
++                                        let _ = e;
++                                    }
++                                }
++                            />
++                        </label>
++
++                        <label class="flex flex-col gap-1.5">
++                            <span class="font-label text-label-lg text-on-surface">"Certificate"</span>
++                            <Transition fallback=|| {
++                                view! { <p class="font-body text-body-sm text-outline">"Loading..."</p> }
++                            }>
++                                {move || {
++                                    certs
++                                        .get()
++                                        .map(|r| {
++                                            let list = r.unwrap_or_default();
++                                            if list.is_empty() {
++                                                return view! {
++                                                    <p class="font-body text-body-sm text-outline">
++                                                        "No certificate yet. Add one in Signing first."
++                                                    </p>
++                                                }
++                                                    .into_any();
++                                            }
++                                            let single_id = list.iter().any(|c| !c.app_id.ends_with('*'));
++                                            view! {
++                                                <select
++                                                    class=INPUT
++                                                    on:change=move |e| cert_id.set(event_target_value(&e))
++                                                    prop:value=cert_id
++                                                >
++                                                    {list
++                                                        .into_iter()
++                                                        .map(|c| {
++                                                            let label = format!("{} · {}", c.name, c.app_id);
++                                                            view! { <option value=c.id>{label}</option> }
++                                                        })
++                                                        .collect_view()}
++                                                </select>
++                                                {single_id
++                                                    .then(|| {
++                                                        view! {
++                                                            <span class="font-body text-body-sm text-outline">
++                                                                "A certificate tied to one app ID installs every app under that ID: on the phone, each one replaces the previous one."
++                                                            </span>
++                                                        }
++                                                    })}
++                                            }
++                                                .into_any()
++                                        })
++                                }}
++                            </Transition>
++                        </label>
++
++                        {move || {
++                            busy()
++                                .then(|| {
++                                    view! {
++                                        <div class="animate-enter rounded-md bg-surface-container border border-primary/40 p-4 flex flex-col gap-2.5">
++                                            <div class="flex items-center justify-between gap-3">
++                                                <span class="font-title text-title-md text-on-surface">
++                                                    {move || {
++                                                        if uploading.get() {
++                                                            "Uploading the IPA"
++                                                        } else {
++                                                            "Signing on the server"
++                                                        }
++                                                    }}
++                                                </span>
++                                                <span class="font-mono text-mono-sm text-primary tabular-nums">
++                                                    {move || {
++                                                        if uploading.get() {
++                                                            format!("{}%", upload_pct.get())
++                                                        } else {
++                                                            "100%".to_string()
++                                                        }
++                                                    }}
++                                                </span>
++                                            </div>
++                                            <div class="h-1.5 w-full rounded-full bg-surface-container-highest overflow-hidden">
++                                                <div
++                                                    class="bar-running h-full rounded-full bg-primary-container transition-[width] duration-300 ease-out"
++                                                    style=move || {
++                                                        if uploading.get() {
++                                                            format!("width:{}%", upload_pct.get().max(2))
++                                                        } else {
++                                                            "width:100%".to_string()
++                                                        }
++                                                    }
++                                                ></div>
++                                            </div>
++                                        </div>
++                                    }
++                                })
++                        }}
++
++                        {move || upload_error.get().map(|e| view! { <div class=ALERT_ERROR>{e}</div> })}
++                        {move || {
++                            sign_action
++                                .value()
++                                .get()
++                                .and_then(|r| r.err())
++                                .map(|e| {
++                                    view! { <div class=ALERT_ERROR>"Signing error: " {e.to_string()}</div> }
++                                })
++                        }}
++
++                        <div class="flex items-center justify-end pt-1">
++                            <button
++                                type="button"
++                                class=BTN_PRIMARY
++                                prop:disabled=move || !can_add()
++                                on:click=move |_| {
++                                    if !can_add() {
++                                        return;
++                                    }
++                                    uploading.set(true);
++                                    upload_pct.set(0);
++                                    upload_error.set(None);
++                                    #[cfg(target_arch = "wasm32")]
++                                    crate::app::components::upload_input_file(
++                                        "library-file",
++                                        move |pct| upload_pct.set(pct),
++                                        move |sent| {
++                                            uploading.set(false);
++                                            match sent {
++                                                Ok(id) => {
++                                                    sign_action
++                                                        .dispatch(SignForOta {
++                                                            cert_id: cert_id.get_untracked(),
++                                                            ipa_bytes_b64: format!("upload:{id}"),
++                                                        });
++                                                }
++                                                Err(e) => upload_error.set(Some(e)),
++                                            }
++                                        },
++                                    );
++                                }
++                            >
++                                {move || {
++                                    if uploading.get() {
++                                        "Uploading..."
++                                    } else if sign_action.pending().get() {
++                                        "Signing..."
++                                    } else {
++                                        "Sign and add"
++                                    }
++                                }}
++                            </button>
++                        </div>
++                    </section>
++                }
++                    .into_any()
++            }
++        </div>
++    }
++}
+diff --git a/src/app/pages/mod.rs b/src/app/pages/mod.rs
+index 6721fae..a02dced 100644
+--- a/src/app/pages/mod.rs
++++ b/src/app/pages/mod.rs
+@@ -2,5 +2,6 @@ pub mod accounts;
+ pub mod dashboard;
+ pub mod device_detail;
+ pub mod devices;
++pub mod library;
+ pub mod queue;
+ pub mod settings;
 diff --git a/src/app/pages/queue.rs b/src/app/pages/queue.rs
 index ed04547..576fa21 100644
 --- a/src/app/pages/queue.rs
@@ -4527,10 +5170,10 @@ index 913bd0c..ff1b260 100644
      }
  }
 diff --git a/src/main.rs b/src/main.rs
-index d3257cf..0d07e8a 100644
+index d3257cf..03a18a4 100644
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -103,7 +103,20 @@ async fn main() {
+@@ -103,7 +103,24 @@ async fn main() {
                  },
              )
              .fallback(leptos_axum::file_and_error_handler(jas::app::shell))
@@ -4546,6 +5189,10 @@ index d3257cf..0d07e8a 100644
 +                    .route(
 +                        "/ota/{token}/app.ipa",
 +                        axum::routing::get(jas::server::ota::ipa),
++                    )
++                    .route(
++                        "/ota/upload",
++                        axum::routing::post(jas::server::ota::upload),
 +                    )
 +                    .with_state(app_state.clone()),
 +            );
@@ -4743,14 +5390,14 @@ index bc886c2..633aa95 100644
  pub mod state;
 diff --git a/src/server/ota.rs b/src/server/ota.rs
 new file mode 100644
-index 0000000..829e5d3
+index 0000000..16d484a
 --- /dev/null
 +++ b/src/server/ota.rs
-@@ -0,0 +1,271 @@
+@@ -0,0 +1,385 @@
 +//! Over-the-air installs: the phone fetches the signed app itself.
 +//!
-+//! An IPA signed with an uploaded certificate is kept for a while under
-+//! `<ipa_dir>/ota/` and published at two URLs: a manifest that iOS reads
++//! An IPA signed with an uploaded certificate is kept under `<ipa_dir>/ota/`
++//! until it is removed from the library, and published at two URLs: a manifest that iOS reads
 +//! through an `itms-services://` link opened in Safari, and the IPA the
 +//! manifest points to. The server never has to reach the phone, so this works
 +//! from any network the phone can reach the panel on. iOS only accepts both
@@ -4767,7 +5414,7 @@ index 0000000..829e5d3
 +
 +use crate::server::{db::CertRow, sideload, state::AppState};
 +
-+/// How long a signed build stays downloadable.
++/// How long an upload nobody signed, or a leftover of a failed signing, stays.
 +const KEEP_SECS: u64 = 24 * 3600;
 +
 +#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -4777,6 +5424,11 @@ index 0000000..829e5d3
 +    pub bundle_id: String,
 +    pub version: Option<String>,
 +    pub size: u64,
++    /// Name of the certificate it was signed with.
++    #[serde(default)]
++    pub signer: String,
++    #[serde(default)]
++    pub created_at: i64,
 +}
 +
 +fn ota_dir(state: &AppState) -> PathBuf {
@@ -4788,11 +5440,18 @@ index 0000000..829e5d3
 +    token.len() == 36 && token.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
 +}
 +
-+async fn sweep(dir: &Path) {
++/// Removes old files from `dir`: all of them, or with `only_suffix` just the
++/// ones whose name ends in it.
++async fn sweep(dir: &Path, only_suffix: Option<&str>) {
 +    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
 +        return;
 +    };
 +    while let Ok(Some(entry)) = entries.next_entry().await {
++        if let Some(suffix) = only_suffix {
++            if !entry.file_name().to_string_lossy().ends_with(suffix) {
++                continue;
++            }
++        }
 +        let old = entry
 +            .metadata()
 +            .await
@@ -4809,6 +5468,7 @@ index 0000000..829e5d3
 +/// Signs `ipa_bytes` with `cert` and leaves the result ready to download.
 +pub async fn build(state: &AppState, cert: CertRow, ipa_bytes: Vec<u8>) -> anyhow::Result<OtaMeta> {
 +    let info = sideload::read_ipa_info(&ipa_bytes)?;
++    let signer = cert.name.clone();
 +
 +    let p12 = state
 +        .crypto
@@ -4825,7 +5485,8 @@ index 0000000..829e5d3
 +
 +    let dir = ota_dir(state);
 +    tokio::fs::create_dir_all(&dir).await?;
-+    sweep(&dir).await;
++    // Signed builds stay; only what a failed signing left behind goes.
++    sweep(&dir, Some(".src.ipa")).await;
 +
 +    let token = uuid::Uuid::new_v4().to_string();
 +    let source = dir.join(format!("{token}.src.ipa"));
@@ -4856,11 +5517,60 @@ index 0000000..829e5d3
 +        bundle_id,
 +        version: info.version,
 +        size: signed_bytes.len() as u64,
++        signer,
++        created_at: chrono::Utc::now().timestamp(),
 +    };
 +    tokio::fs::write(dir.join(format!("{token}.ipa")), &signed_bytes).await?;
 +    tokio::fs::write(dir.join(format!("{token}.json")), serde_json::to_vec(&meta)?).await?;
 +    info!("Over-the-air build {token} ready ({} B)", meta.size);
 +    Ok(meta)
++}
++
++/// Every build in the library, newest first.
++pub async fn list(state: &AppState) -> Vec<OtaMeta> {
++    let dir = ota_dir(state);
++    let mut out = Vec::new();
++    let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
++        return out;
++    };
++    while let Ok(Some(entry)) = entries.next_entry().await {
++        let name = entry.file_name().to_string_lossy().to_string();
++        let Some(token) = name.strip_suffix(".json") else {
++            continue;
++        };
++        // A build whose IPA is gone cannot be installed: leave it out.
++        if !dir.join(format!("{token}.ipa")).exists() {
++            continue;
++        }
++        if let Some(mut meta) = load_meta(state, token).await {
++            if meta.created_at == 0 {
++                // Builds made before the date was recorded: use the file's.
++                meta.created_at = entry
++                    .metadata()
++                    .await
++                    .ok()
++                    .and_then(|m| m.modified().ok())
++                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
++                    .map(|d| d.as_secs() as i64)
++                    .unwrap_or(0);
++            }
++            out.push(meta);
++        }
++    }
++    out.sort_by(|a, b| b.created_at.cmp(&a.created_at));
++    out
++}
++
++/// Removes a build from the library.
++pub async fn delete(state: &AppState, token: &str) -> anyhow::Result<()> {
++    if !valid_token(token) {
++        anyhow::bail!("Invalid reference");
++    }
++    let dir = ota_dir(state);
++    let _ = tokio::fs::remove_file(dir.join(format!("{token}.ipa"))).await;
++    let _ = tokio::fs::remove_file(dir.join(format!("{token}.json"))).await;
++    info!("Over-the-air build {token} removed");
++    Ok(())
 +}
 +
 +async fn load_meta(state: &AppState, token: &str) -> Option<OtaMeta> {
@@ -5017,6 +5727,57 @@ index 0000000..829e5d3
 +        )
 +            .into_response(),
 +    }
++}
++
++// ── Uploads ──────────────────────────────────────────────────────────────────
++// The browser sends the IPA as the plain body of a request, straight from the
++// file, and gets back a reference to hand to the server function. Reading the
++// file into the page first (as base64, the way it used to travel) needs
++// several times its size in memory, which Safari on a phone does not have.
++
++fn upload_dir(state: &AppState) -> PathBuf {
++    Path::new(&state.config.storage.ipa_dir).join("uploads")
++}
++
++/// `POST /ota/upload`: body is the IPA. Answers with the upload's id.
++pub async fn upload(State(state): State<AppState>, body: axum::body::Body) -> Response {
++    let bytes = match axum::body::to_bytes(body, usize::MAX).await {
++        Ok(b) => b,
++        Err(e) => {
++            return (StatusCode::BAD_REQUEST, format!("Upload interrupted: {e}")).into_response()
++        }
++    };
++    if bytes.get(..4) != Some(&[0x50, 0x4B, 0x03, 0x04]) {
++        return (
++            StatusCode::BAD_REQUEST,
++            "File does not look like a valid IPA (wrong magic bytes)",
++        )
++            .into_response();
++    }
++    let dir = upload_dir(&state);
++    if let Err(e) = tokio::fs::create_dir_all(&dir).await {
++        return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
++    }
++    sweep(&dir, None).await;
++    let id = uuid::Uuid::new_v4().to_string();
++    if let Err(e) = tokio::fs::write(dir.join(format!("{id}.ipa")), &bytes).await {
++        return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
++    }
++    info!("Upload {id} received ({} B)", bytes.len());
++    id.into_response()
++}
++
++/// Reads an upload and removes it: each one is used once.
++pub async fn take_upload(state: &AppState, id: &str) -> anyhow::Result<Vec<u8>> {
++    if !valid_token(id) {
++        anyhow::bail!("Invalid upload reference");
++    }
++    let path = upload_dir(state).join(format!("{id}.ipa"));
++    let bytes = tokio::fs::read(&path)
++        .await
++        .map_err(|_| anyhow::anyhow!("The uploaded file is gone; choose the IPA again"))?;
++    let _ = tokio::fs::remove_file(&path).await;
++    Ok(bytes)
 +}
 diff --git a/src/server/scheduler/mod.rs b/src/server/scheduler/mod.rs
 index df7b7fb..c4be18f 100644
@@ -5236,10 +5997,10 @@ index d2356c2..ce8ca80 100644
  }
  
 diff --git a/style/main.scss b/style/main.scss
-index 9b0fd54..d1a9994 100644
+index 9b0fd54..282a84d 100644
 --- a/style/main.scss
 +++ b/style/main.scss
-@@ -1,434 +1,2289 @@
+@@ -1,434 +1,2293 @@
 -// base
 -*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 -
@@ -6770,10 +7531,6 @@ index 9b0fd54..d1a9994 100644
 +  height: 2rem;
 +}
 +
-+.h-9{
-+  height: 2.25rem;
-+}
-+
 +.h-\[18px\]{
 +  height: 18px;
 +}
@@ -6861,6 +7618,10 @@ index 9b0fd54..d1a9994 100644
 +
 +.min-w-0{
 +  min-width: 0px;
++}
++
++.max-w-2xl{
++  max-width: 42rem;
 +}
 +
 +.max-w-6xl{
@@ -7744,6 +8505,10 @@ index 9b0fd54..d1a9994 100644
 +
 +.disabled\:opacity-60:disabled{
 +  opacity: 0.6;
++}
++
++.peer:checked ~ .peer-checked\:flex{
++  display: flex;
 +}
 +
 +.aria-\[current\=page\]\:bg-surface-container-high[aria-current="page"]{

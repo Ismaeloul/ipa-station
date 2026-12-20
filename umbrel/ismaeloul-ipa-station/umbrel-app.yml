@@ -48,6 +48,10 @@ releaseNotes: >-
   app se instala. El servidor no tiene que alcanzar al telefono, asi que vale
   en casa y con datos moviles, con Tailscale encendido en el iPhone.
 
+  Seccion nueva, Library: subes y firmas los IPA desde el ordenador y se quedan
+  guardados; en el iPhone entras en Library y pulsas Install. Los IPA ya se
+  suben como fichero, con barra de progreso, y no agotan la memoria de Safari.
+
   iOS solo instala desde HTTPS de confianza, y para eso la app trae su propio
   Tailscale. Pon una clave de autenticacion de Tailscale en los ajustes de la
   app (TS_AUTHKEY) y abre el panel en https://ipa-station.<tu-red>.ts.net.

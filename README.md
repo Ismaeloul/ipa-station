@@ -319,7 +319,12 @@ y deja un botón **Install on this iPhone**. Es el mismo mecanismo que usan las
 webs de firma (un enlace `itms-services://`): lo pulsas en Safari, iOS pregunta
 si quieres instalar la app y se la baja él solo. El servidor no abre ninguna
 conexión hacia el iPhone, así que no hacen falta ni la IP ni el emparejamiento.
-El IPA firmado se guarda 24 horas.
+El IPA firmado se queda en **Library** hasta que lo quites.
+
+**Library** es la forma cómoda de usarlo: desde el ordenador subes el IPA,
+eliges el certificado y pulsas **Sign and add**. Luego, en el iPhone, abres el
+panel en Safari, entras en Library y pulsas **Install**. Así el IPA sube por la
+red de casa y el teléfono solo descarga.
 
 iOS solo acepta ese enlace por **HTTPS con un certificado en el que confíe**, y
 el del Umbrel es de una CA privada. Por eso la app trae su propio Tailscale,

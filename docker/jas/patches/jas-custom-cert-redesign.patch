@@ -37,7 +37,7 @@ index 0000000..8d47c1b
 +  <path d="M128 172 L96 132 h64 Z" fill="#ADC6FF"/>
 +</svg>
 diff --git a/src/app/components/mod.rs b/src/app/components/mod.rs
-index cf6ed87..409ed4b 100644
+index cf6ed87..8526278 100644
 --- a/src/app/components/mod.rs
 +++ b/src/app/components/mod.rs
 @@ -1,5 +1,7 @@
@@ -48,7 +48,7 @@ index cf6ed87..409ed4b 100644
  /// Formats a remaining duration (in seconds) as a single rounded-up unit:
  /// days while >= 1 day, then hours while >= 1 hour, then minutes while >= 1
  /// minute, then seconds. Always rounds up (e.g. 6.1 days -> "7d", 5.9 days ->
-@@ -37,3 +39,197 @@ pub fn confirm(message: &str) -> bool {
+@@ -37,3 +39,233 @@ pub fn confirm(message: &str) -> bool {
          false
      }
  }
@@ -246,8 +246,44 @@ index cf6ed87..409ed4b 100644
 +        </svg>
 +    }
 +}
++
++/// `https://host[:port]` of the page as the browser sees it; empty on the
++/// server and until the page has hydrated.
++pub fn page_origin() -> String {
++    #[cfg(target_arch = "wasm32")]
++    {
++        js_sys::eval("location.protocol + '//' + location.host")
++            .ok()
++            .and_then(|v| v.as_string())
++            .unwrap_or_default()
++    }
++    #[cfg(not(target_arch = "wasm32"))]
++    {
++        String::new()
++    }
++}
++
++/// The link iOS turns into an "install this app?" prompt when opened in Safari.
++pub fn ota_install_link(origin: &str, token: &str) -> String {
++    let host = origin.split("://").nth(1).unwrap_or_default();
++    let manifest = format!("{origin}/ota/{token}/manifest.plist?h={host}");
++    let encoded = manifest
++        .replace(':', "%3A")
++        .replace('/', "%2F")
++        .replace('?', "%3F")
++        .replace('=', "%3D");
++    format!("itms-services://?action=download-manifest&url={encoded}")
++}
++
++pub fn human_size(bytes: u64) -> String {
++    if bytes >= 1_048_576 {
++        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
++    } else {
++        format!("{} KB", bytes.div_ceil(1024))
++    }
++}
 diff --git a/src/app/mod.rs b/src/app/mod.rs
-index b1950bc..e112cc8 100644
+index b1950bc..b02afe2 100644
 --- a/src/app/mod.rs
 +++ b/src/app/mod.rs
 @@ -2,6 +2,8 @@ pub mod components;
@@ -406,7 +442,7 @@ index b1950bc..e112cc8 100644
  #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
  pub struct DeviceInfo {
      pub id: String,
-@@ -135,6 +201,27 @@ pub struct AppInfo {
+@@ -135,6 +201,37 @@ pub struct AppInfo {
      pub installed_at: Option<i64>,
      pub last_refreshed: Option<i64>,
      pub refresh_enabled: bool,
@@ -431,10 +467,20 @@ index b1950bc..e112cc8 100644
 +    pub expires_at: Option<i64>,
 +    pub device_udids: Vec<String>,
 +    pub all_devices: bool,
++}
++
++/// An app signed and waiting to be installed from Safari on the phone.
++#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
++pub struct OtaBuild {
++    pub token: String,
++    pub name: String,
++    pub bundle_id: String,
++    pub version: Option<String>,
++    pub size: u64,
  }
  
  #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-@@ -208,6 +295,10 @@ pub async fn dashboard_summary() -> Result<Vec<DeviceSummary>, ServerFnError> {
+@@ -208,6 +305,10 @@ pub async fn dashboard_summary() -> Result<Vec<DeviceSummary>, ServerFnError> {
      let window_secs = state.config.scheduler.refresh_window_days * 86400;
      let now = chrono::Utc::now().timestamp();
  
@@ -445,7 +491,7 @@ index b1950bc..e112cc8 100644
      let mut out = Vec::with_capacity(devices.len());
      for d in devices {
          let apps = db::list_apps_for_device(&state.db, &d.id)
-@@ -226,7 +317,14 @@ pub async fn dashboard_summary() -> Result<Vec<DeviceSummary>, ServerFnError> {
+@@ -226,7 +327,14 @@ pub async fn dashboard_summary() -> Result<Vec<DeviceSummary>, ServerFnError> {
              app_count += 1;
  
              let last_event = app.last_refreshed.unwrap_or(installed).max(installed);
@@ -461,7 +507,7 @@ index b1950bc..e112cc8 100644
              let remaining = expires_at - now;
  
              if remaining <= 0 {
-@@ -791,10 +889,16 @@ pub async fn list_apps(device_id: String) -> Result<Vec<AppInfo>, ServerFnError>
+@@ -791,10 +899,16 @@ pub async fn list_apps(device_id: String) -> Result<Vec<AppInfo>, ServerFnError>
      let rows = db::list_apps_for_device(&state.db, &device_id)
          .await
          .map_err(|e| ServerFnError::new(e.to_string()))?;
@@ -478,7 +524,7 @@ index b1950bc..e112cc8 100644
              id: r.id,
              device_id: r.device_id,
              bundle_id: r.bundle_id,
-@@ -899,13 +1003,40 @@ pub async fn install_ipa(
+@@ -899,13 +1013,40 @@ pub async fn install_ipa(
              ))
          })?;
  
@@ -526,7 +572,7 @@ index b1950bc..e112cc8 100644
      if account_exists == 0 {
          return Err(ServerFnError::new(format!(
              "Account '{account_id}' not found in DB"
-@@ -958,7 +1089,7 @@ pub async fn install_ipa(
+@@ -958,7 +1099,7 @@ pub async fn install_ipa(
          &info.display_name,
          info.version.as_deref(),
          ipa_path.as_deref(),
@@ -535,7 +581,7 @@ index b1950bc..e112cc8 100644
      )
      .await
      .map_err(|e| ServerFnError::new(format!("upsert_app failed: {e}")))?;
-@@ -973,7 +1104,8 @@ pub async fn install_ipa(
+@@ -973,7 +1114,8 @@ pub async fn install_ipa(
          job_id: job_id.clone(),
          app_id,
          device_id: device_id.clone(),
@@ -545,7 +591,63 @@ index b1950bc..e112cc8 100644
          kind: JobKind::Install {
              ipa_path: ipa_for_job,
          },
-@@ -1007,9 +1139,17 @@ pub async fn refresh_app(app_id: String) -> Result<String, ServerFnError> {
+@@ -988,6 +1130,55 @@ pub async fn install_ipa(
+     Ok(job_id)
+ }
+ 
++/// Signs an IPA with an uploaded certificate and keeps it for the phone to
++/// download: no device is contacted. `cert_id` may carry the "cert:" prefix
++/// the install form uses.
++#[server]
++pub async fn sign_for_ota(cert_id: String, ipa_bytes_b64: String) -> Result<OtaBuild, ServerFnError> {
++    use crate::server::{db, ota, state::AppState};
++    use base64::Engine;
++    use leptos::prelude::use_context;
++
++    let state = use_context::<AppState>().ok_or_else(|| ServerFnError::new("No state"))?;
++    let cert_id = cert_id.strip_prefix("cert:").unwrap_or(&cert_id).to_string();
++    let cert = db::get_cert(&state.db, &cert_id)
++        .await
++        .map_err(|e| ServerFnError::new(e.to_string()))?
++        .ok_or_else(|| ServerFnError::new("Certificate not found"))?;
++    if cert.expires_at.is_some_and(|at| at <= chrono::Utc::now().timestamp()) {
++        return Err(ServerFnError::new(format!(
++            "The provisioning profile of \"{}\" has expired",
++            cert.name
++        )));
++    }
++
++    let ipa_bytes = base64::engine::general_purpose::STANDARD
++        .decode(&ipa_bytes_b64)
++        .map_err(|e| ServerFnError::new(format!("Invalid IPA data: {e}")))?;
++    drop(ipa_bytes_b64);
++    if ipa_bytes.get(..4) != Some(&[0x50, 0x4B, 0x03, 0x04]) {
++        return Err(ServerFnError::new(
++            "File does not look like a valid IPA (wrong magic bytes)",
++        ));
++    }
++
++    let meta = ota::build(&state, cert, ipa_bytes)
++        .await
++        .map_err(|e| {
++            // The signer reports over several lines; keep them on one.
++            let text = e.to_string();
++            let line: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
++            ServerFnError::new(line.join(" "))
++        })?;
++    Ok(OtaBuild {
++        token: meta.token,
++        name: meta.name,
++        bundle_id: meta.bundle_id,
++        version: meta.version,
++        size: meta.size,
++    })
++}
++
+ #[server]
+ pub async fn refresh_app(app_id: String) -> Result<String, ServerFnError> {
+     use crate::server::{
+@@ -1007,9 +1198,17 @@ pub async fn refresh_app(app_id: String) -> Result<String, ServerFnError> {
          return Err(ServerFnError::new("No stored IPA, cannot refresh"));
      }
  
@@ -566,7 +668,7 @@ index b1950bc..e112cc8 100644
  
      let job_id = uuid::Uuid::new_v4().to_string();
      db::insert_job(&state.db, &job_id, &app_id, "refresh")
-@@ -1023,6 +1163,7 @@ pub async fn refresh_app(app_id: String) -> Result<String, ServerFnError> {
+@@ -1023,6 +1222,7 @@ pub async fn refresh_app(app_id: String) -> Result<String, ServerFnError> {
              app_id,
              device_id: app.device_id,
              account_id,
@@ -574,7 +676,7 @@ index b1950bc..e112cc8 100644
              kind: JobKind::Refresh,
          })
          .await
-@@ -1067,6 +1208,7 @@ pub async fn refresh_device(device_id: String) -> Result<usize, ServerFnError> {
+@@ -1067,6 +1267,7 @@ pub async fn refresh_device(device_id: String) -> Result<usize, ServerFnError> {
              app_id: app.id.clone(),
              device_id: app.device_id.clone(),
              account_id,
@@ -582,7 +684,7 @@ index b1950bc..e112cc8 100644
              kind: JobKind::Refresh,
          };
  
-@@ -1494,3 +1636,123 @@ pub async fn set_anisette_url(url: String) -> Result<(), ServerFnError> {
+@@ -1494,3 +1695,123 @@ pub async fn set_anisette_url(url: String) -> Result<(), ServerFnError> {
      *state.anisette_url.write().await = url;
      Ok(())
  }
@@ -2454,7 +2556,7 @@ index 98cff45..bb998a6 100644
 -    Some(parts.join(", "))
  }
 diff --git a/src/app/pages/device_detail.rs b/src/app/pages/device_detail.rs
-index 28cb6eb..b955a7a 100644
+index 28cb6eb..01c17e9 100644
 --- a/src/app/pages/device_detail.rs
 +++ b/src/app/pages/device_detail.rs
 @@ -1,31 +1,37 @@
@@ -3022,8 +3124,9 @@ index 28cb6eb..b955a7a 100644
 +                    .into_any()
 +            }
 +
-+            {
-+                view! {
+             {
+                 view! {
+-                    <Suspense fallback=|| view! { <p class="loading">"Loading device…"</p> }>
 +                    <InstallForm
 +                        device_id=Signal::derive(device_id)
 +                        on_install=move || apps.refetch()
@@ -3032,9 +3135,8 @@ index 28cb6eb..b955a7a 100644
 +                    .into_any()
 +            }
 +
-             {
-                 view! {
--                    <Suspense fallback=|| view! { <p class="loading">"Loading device…"</p> }>
++            {
++                view! {
 +                    <section class="flex flex-col gap-4">
 +                        <div class="flex flex-wrap items-center justify-between gap-3">
 +                            <div class="flex items-center gap-3">
@@ -3176,13 +3278,12 @@ index 28cb6eb..b955a7a 100644
 +                                        view! {
 +                                            <div class=ALERT_ERROR>
 +                                                "Refresh error: " {e.to_string()}
-                                             </div>
-                                         }
-                                             .into_any()
-                                     }
-                                 })
-                         }}
--                    </Suspense>
++                                            </div>
++                                        }
++                                            .into_any()
++                                    }
++                                })
++                        }}
 +                        <Transition fallback=|| {
 +                            view! { <p class="font-body text-body-sm text-outline">"Loading apps…"</p> }
 +                        }>
@@ -3263,17 +3364,18 @@ index 28cb6eb..b955a7a 100644
 +                                        view! {
 +                                            <div class=ALERT_ERROR>
 +                                                "Refresh error: " {e.to_string()}
-+                                            </div>
-+                                        }
-+                                            .into_any()
-+                                    }
-+                                })
-+                        }}
+                                             </div>
+                                         }
+                                             .into_any()
+                                     }
+                                 })
+                         }}
+-                    </Suspense>
 +                    </section>
                  }
                      .into_any()
              }
-@@ -521,307 +762,217 @@ pub fn DeviceDetail() -> impl IntoView {
+@@ -521,307 +762,221 @@ pub fn DeviceDetail() -> impl IntoView {
                      <DeviceManagementCard
                          device_id=Signal::derive(device_id)
                          on_device_changed=Callback::new(move |_| device.refetch())
@@ -3759,6 +3861,10 @@ index 28cb6eb..b955a7a 100644
      let accounts = Resource::new(|| (), |_| list_accounts());
 +    let certs = Resource::new(|| (), |_| list_certificates());
      let install_action = ServerAction::<InstallIpa>::new();
++    let ota_action = ServerAction::<crate::app::SignForOta>::new();
++    // Where the browser is looking at the panel from; known once hydrated.
++    let origin = RwSignal::new(String::new());
++    Effect::new(move |_| origin.set(crate::app::components::page_origin()));
  
      let ipa_b64 = RwSignal::new(String::new());
      let file_status = RwSignal::new(String::new());
@@ -3766,8 +3872,16 @@ index 28cb6eb..b955a7a 100644
      let account_id = RwSignal::new(String::new());
      let store = RwSignal::new(true);
      let active_job = RwSignal::<Option<String>>::new(None);
-@@ -835,106 +986,158 @@ fn InstallForm(device_id: Signal<String>, #[prop(into)] on_install: Callback<()>
+@@ -833,108 +988,257 @@ fn InstallForm(device_id: Signal<String>, #[prop(into)] on_install: Callback<()>
+     });
+ 
      let can_submit = move || !ipa_b64.get().is_empty() && !account_id.get().is_empty();
++    // Signing for Safari needs no device, only a certificate.
++    let can_ota = move || {
++        !ipa_b64.get().is_empty()
++            && account_id.get().starts_with("cert:")
++            && !ota_action.pending().get()
++    };
  
      view! {
 -        <div>
@@ -3947,7 +4061,53 @@ index 28cb6eb..b955a7a 100644
 -                    " Store IPA for auto-refresh"
 +                    "Keep the IPA on the server (needed to refresh or re-sign it later)"
                  </label>
--            </div>
++                <div class="flex flex-wrap items-center gap-3">
++                    <button
++                        type="button"
++                        class=BTN_SECONDARY
++                        title="Signs the app with the certificate and gives you a link to install it from Safari on the iPhone"
++                        prop:disabled=move || !can_ota()
++                        on:click=move |_| {
++                            if !can_ota() {
++                                return;
++                            }
++                            ota_action
++                                .dispatch(crate::app::SignForOta {
++                                    cert_id: account_id.get_untracked(),
++                                    ipa_bytes_b64: ipa_b64.get_untracked(),
++                                });
++                        }
++                    >
++                        <Icon name="download" class="w-4 h-4" />
++                        {move || {
++                            if ota_action.pending().get() {
++                                "Signing..."
++                            } else {
++                                "Sign for Safari install"
++                            }
++                        }}
++                    </button>
++                    <button
++                        type="button"
++                        class=BTN_PRIMARY
++                        prop:disabled=move || !can_submit()
++                        on:click=move |_| {
++                            if !can_submit() {
++                                return;
++                            }
++                            install_action
++                                .dispatch(InstallIpa {
++                                    device_id: device_id.get_untracked(),
++                                    account_id: account_id.get_untracked(),
++                                    ipa_bytes_b64: ipa_b64.get_untracked(),
++                                    store: store.get_untracked(),
++                                });
++                        }
++                    >
++                        "Install IPA"
++                    </button>
++                </div>
+             </div>
 -            <button
 -                class="btn btn-primary"
 -                prop:disabled=move || !can_submit()
@@ -3967,7 +4127,7 @@ index 28cb6eb..b955a7a 100644
 -                "Install"
 -            </button>
 -        </div>
--
+ 
 -        {move || {
 -            install_action
 -                .value()
@@ -3976,33 +4136,77 @@ index 28cb6eb..b955a7a 100644
 -                    Err(e) => {
 -                        view! {
 -                            <div class="alert alert-error">"Install error: " {e.to_string()}</div>
-+                <button
-+                    type="button"
-+                    class=BTN_PRIMARY
-+                    prop:disabled=move || !can_submit()
-+                    on:click=move |_| {
-+                        if !can_submit() {
-+                            return;
++            {move || {
++                ota_action
++                    .value()
++                    .get()
++                    .map(|r| match r {
++                        Err(e) => {
++                            view! { <div class=ALERT_ERROR>"Signing error: " {e.to_string()}</div> }
++                                .into_any()
                          }
 -                            .into_any()
-+                        install_action
-+                            .dispatch(InstallIpa {
-+                                device_id: device_id.get_untracked(),
-+                                account_id: account_id.get_untracked(),
-+                                ipa_bytes_b64: ipa_b64.get_untracked(),
-+                                store: store.get_untracked(),
-+                            });
-                     }
+-                    }
 -                    Ok(_) => {
 -                        view! { <div class="alert alert-success">"Install queued."</div> }
 -                            .into_any()
 -                    }
 -                })
 -        }}
-+                >
-+                    "Install IPA"
-+                </button>
-+            </div>
++                        Ok(build) => {
++                            let https = origin.get().starts_with("https://");
++                            let link = crate::app::components::ota_install_link(
++                                &origin.get(),
++                                &build.token,
++                            );
++                            let detail = format!(
++                                "{} · {}{}",
++                                build.bundle_id,
++                                build.version.map(|v| format!("v{v} · ")).unwrap_or_default(),
++                                crate::app::components::human_size(build.size),
++                            );
++                            view! {
++                                <div class="animate-enter rounded-md bg-surface-container border border-success/40 p-5 flex flex-col gap-4">
++                                    <div class="flex items-start gap-3">
++                                        <span class="text-success mt-0.5">
++                                            <Icon name="check_circle" class="w-5 h-5" />
++                                        </span>
++                                        <div class="flex flex-col gap-0.5 min-w-0">
++                                            <span class="font-title text-title-md text-on-surface">
++                                                {build.name} " is signed and ready"
++                                            </span>
++                                            <span class="font-mono text-mono-sm text-on-surface-variant break-all">
++                                                {detail}
++                                            </span>
++                                        </div>
++                                    </div>
++                                    {if https {
++                                        view! {
++                                            <div class="flex flex-wrap items-center gap-3">
++                                                <a class=BTN_PRIMARY href=link>
++                                                    <Icon name="download" class="w-4 h-4" />
++                                                    "Install on this iPhone"
++                                                </a>
++                                                <span class="font-body text-body-sm text-outline">
++                                                    "Open this page in Safari on the iPhone and tap the button. The link works for 24 hours."
++                                                </span>
++                                            </div>
++                                        }
++                                            .into_any()
++                                    } else {
++                                        view! {
++                                            <p class="rounded border border-warning/30 bg-warning-container/20 text-on-warning-container font-body text-body-sm px-3.5 py-2.5">
++                                                "iOS only installs from an HTTPS address it trusts. Open this panel through its Tailscale address (https://ipa-station.<your-tailnet>.ts.net) in Safari on the iPhone and sign the app there."
++                                            </p>
++                                        }
++                                            .into_any()
++                                    }}
++                                </div>
++                            }
++                                .into_any()
++                        }
++                    })
++            }}
 +
 +            {move || {
 +                install_action
@@ -4015,7 +4219,7 @@ index 28cb6eb..b955a7a 100644
  
          {move || {
              active_job
-@@ -948,43 +1151,23 @@ fn InstallForm(device_id: Signal<String>, #[prop(into)] on_install: Callback<()>
+@@ -948,43 +1252,23 @@ fn InstallForm(device_id: Signal<String>, #[prop(into)] on_install: Callback<()>
      }
  }
  
@@ -4073,7 +4277,7 @@ index 28cb6eb..b955a7a 100644
  #[component]
  fn JobProgress(
      job_id: String,
-@@ -1034,62 +1217,126 @@ fn JobProgress(
+@@ -1034,62 +1318,126 @@ fn JobProgress(
          }
      });
  
@@ -4322,6 +4526,32 @@ index 913bd0c..ff1b260 100644
          </div>
      }
  }
+diff --git a/src/main.rs b/src/main.rs
+index d3257cf..0d07e8a 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -103,7 +103,20 @@ async fn main() {
+                 },
+             )
+             .fallback(leptos_axum::file_and_error_handler(jas::app::shell))
+-            .with_state(leptos_options);
++            .with_state(leptos_options)
++            // Over-the-air installs: what the phone itself downloads.
++            .merge(
++                Router::new()
++                    .route(
++                        "/ota/{token}/manifest.plist",
++                        axum::routing::get(jas::server::ota::manifest),
++                    )
++                    .route(
++                        "/ota/{token}/app.ipa",
++                        axum::routing::get(jas::server::ota::ipa),
++                    )
++                    .with_state(app_state.clone()),
++            );
+ 
+         info!("Listening on http://{addr}");
+         let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
 diff --git a/src/server/db/mod.rs b/src/server/db/mod.rs
 index 2dc34a7..393bb09 100644
 --- a/src/server/db/mod.rs
@@ -4499,6 +4729,295 @@ index 2dc34a7..393bb09 100644
 +        })
 +        .collect())
 +}
+diff --git a/src/server/mod.rs b/src/server/mod.rs
+index bc886c2..633aa95 100644
+--- a/src/server/mod.rs
++++ b/src/server/mod.rs
+@@ -2,6 +2,7 @@ pub mod config;
+ pub mod crypto;
+ pub mod db;
+ pub mod mdns;
++pub mod ota;
+ pub mod scheduler;
+ pub mod sideload;
+ pub mod state;
+diff --git a/src/server/ota.rs b/src/server/ota.rs
+new file mode 100644
+index 0000000..829e5d3
+--- /dev/null
++++ b/src/server/ota.rs
+@@ -0,0 +1,271 @@
++//! Over-the-air installs: the phone fetches the signed app itself.
++//!
++//! An IPA signed with an uploaded certificate is kept for a while under
++//! `<ipa_dir>/ota/` and published at two URLs: a manifest that iOS reads
++//! through an `itms-services://` link opened in Safari, and the IPA the
++//! manifest points to. The server never has to reach the phone, so this works
++//! from any network the phone can reach the panel on. iOS only accepts both
++//! URLs over HTTPS with a certificate it trusts.
++
++use std::path::{Path, PathBuf};
++
++use axum::{
++    extract::{Path as UrlPath, Query, State},
++    http::{header, HeaderMap, StatusCode},
++    response::{IntoResponse, Response},
++};
++use tracing::{info, warn};
++
++use crate::server::{db::CertRow, sideload, state::AppState};
++
++/// How long a signed build stays downloadable.
++const KEEP_SECS: u64 = 24 * 3600;
++
++#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
++pub struct OtaMeta {
++    pub token: String,
++    pub name: String,
++    pub bundle_id: String,
++    pub version: Option<String>,
++    pub size: u64,
++}
++
++fn ota_dir(state: &AppState) -> PathBuf {
++    Path::new(&state.config.storage.ipa_dir).join("ota")
++}
++
++/// Tokens are UUIDs we generated; anything else never touches the disk.
++fn valid_token(token: &str) -> bool {
++    token.len() == 36 && token.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
++}
++
++async fn sweep(dir: &Path) {
++    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
++        return;
++    };
++    while let Ok(Some(entry)) = entries.next_entry().await {
++        let old = entry
++            .metadata()
++            .await
++            .ok()
++            .and_then(|m| m.modified().ok())
++            .and_then(|t| t.elapsed().ok())
++            .is_some_and(|age| age.as_secs() > KEEP_SECS);
++        if old {
++            let _ = tokio::fs::remove_file(entry.path()).await;
++        }
++    }
++}
++
++/// Signs `ipa_bytes` with `cert` and leaves the result ready to download.
++pub async fn build(state: &AppState, cert: CertRow, ipa_bytes: Vec<u8>) -> anyhow::Result<OtaMeta> {
++    let info = sideload::read_ipa_info(&ipa_bytes)?;
++
++    let p12 = state
++        .crypto
++        .decrypt(&cert.p12_blob)
++        .map_err(|_| anyhow::anyhow!("Failed to decrypt the certificate"))?;
++    let password = String::from_utf8(
++        state
++            .crypto
++            .decrypt(&cert.password_blob)
++            .map_err(|_| anyhow::anyhow!("Failed to decrypt the certificate password"))?,
++    )
++    .map_err(|_| anyhow::anyhow!("Stored certificate password is not valid text"))?;
++    let profile = cert.profile_blob;
++
++    let dir = ota_dir(state);
++    tokio::fs::create_dir_all(&dir).await?;
++    sweep(&dir).await;
++
++    let token = uuid::Uuid::new_v4().to_string();
++    let source = dir.join(format!("{token}.src.ipa"));
++    tokio::fs::write(&source, &ipa_bytes).await?;
++    drop(ipa_bytes);
++
++    info!("Signing {} for an over-the-air install", info.bundle_id);
++    let signed = tokio::task::spawn_blocking({
++        let source = source.clone();
++        move || -> anyhow::Result<(Vec<u8>, String)> {
++            let (app_path, bundle_id) = isideload::sideload::custom::sign_with_certificate(
++                source, &p12, &password, &profile,
++            )
++            .map_err(|e| anyhow::anyhow!("sign with certificate failed: {e}"))?;
++            let bytes = sideload::create_ipa(&app_path)?;
++            let _ = std::fs::remove_dir_all(&app_path);
++            Ok((bytes, bundle_id))
++        }
++    })
++    .await
++    .map_err(|e| anyhow::anyhow!("signing task panicked: {e}"));
++    let _ = tokio::fs::remove_file(&source).await;
++    let (signed_bytes, bundle_id) = signed??;
++
++    let meta = OtaMeta {
++        token: token.clone(),
++        name: info.display_name,
++        bundle_id,
++        version: info.version,
++        size: signed_bytes.len() as u64,
++    };
++    tokio::fs::write(dir.join(format!("{token}.ipa")), &signed_bytes).await?;
++    tokio::fs::write(dir.join(format!("{token}.json")), serde_json::to_vec(&meta)?).await?;
++    info!("Over-the-air build {token} ready ({} B)", meta.size);
++    Ok(meta)
++}
++
++async fn load_meta(state: &AppState, token: &str) -> Option<OtaMeta> {
++    if !valid_token(token) {
++        return None;
++    }
++    let bytes = tokio::fs::read(ota_dir(state).join(format!("{token}.json")))
++        .await
++        .ok()?;
++    serde_json::from_slice(&bytes).ok()
++}
++
++#[derive(serde::Deserialize)]
++pub struct ManifestQuery {
++    /// Host the panel was open on when the link was made. The browser knows
++    /// it for certain; a proxy in front may or may not pass it on.
++    h: Option<String>,
++}
++
++/// The address the phone reaches us on: the one the panel put in the link,
++/// else whatever the proxy in front reports.
++fn public_host(asked: Option<String>, headers: &HeaderMap) -> Option<String> {
++    let pick = |name: &str| {
++        headers
++            .get(name)
++            .and_then(|v| v.to_str().ok())
++            .map(|v| v.split(',').next().unwrap_or(v).trim().to_string())
++            .filter(|v| !v.is_empty())
++    };
++    let host = asked
++        .filter(|h| !h.is_empty())
++        .or_else(|| pick("x-forwarded-host"))
++        .or_else(|| pick("host"))?;
++    // Only what a host name may contain goes into the manifest.
++    host.chars()
++        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'))
++        .then_some(host)
++}
++
++/// `GET /ota/{token}/manifest.plist`
++pub async fn manifest(
++    State(state): State<AppState>,
++    UrlPath(token): UrlPath<String>,
++    Query(query): Query<ManifestQuery>,
++    headers: HeaderMap,
++) -> Response {
++    let Some(meta) = load_meta(&state, &token).await else {
++        return (StatusCode::NOT_FOUND, "This build has expired. Sign the app again.")
++            .into_response();
++    };
++    let Some(host) = public_host(query.h, &headers) else {
++        return (StatusCode::BAD_REQUEST, "Missing Host header").into_response();
++    };
++
++    let mut metadata = plist::Dictionary::new();
++    metadata.insert("bundle-identifier".into(), meta.bundle_id.into());
++    metadata.insert(
++        "bundle-version".into(),
++        meta.version.unwrap_or_else(|| "1.0".into()).into(),
++    );
++    metadata.insert("kind".into(), "software".into());
++    metadata.insert("title".into(), meta.name.into());
++
++    let mut asset = plist::Dictionary::new();
++    asset.insert("kind".into(), "software-package".into());
++    // iOS refuses anything but HTTPS here, whatever we were reached with.
++    asset.insert(
++        "url".into(),
++        format!("https://{host}/ota/{token}/app.ipa").into(),
++    );
++
++    let mut item = plist::Dictionary::new();
++    item.insert(
++        "assets".into(),
++        plist::Value::Array(vec![plist::Value::Dictionary(asset)]),
++    );
++    item.insert("metadata".into(), plist::Value::Dictionary(metadata));
++
++    let mut root = plist::Dictionary::new();
++    root.insert(
++        "items".into(),
++        plist::Value::Array(vec![plist::Value::Dictionary(item)]),
++    );
++
++    let mut body = Vec::new();
++    if let Err(e) = plist::to_writer_xml(&mut body, &plist::Value::Dictionary(root)) {
++        warn!("Could not write the manifest of {token}: {e}");
++        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
++    }
++    (
++        [
++            (header::CONTENT_TYPE, "application/xml"),
++            (header::CACHE_CONTROL, "no-store"),
++        ],
++        body,
++    )
++        .into_response()
++}
++
++/// `bytes=a-b`, `bytes=a-` or `bytes=-n` against a body of `len` bytes.
++fn parse_range(value: &str, len: u64) -> Option<(u64, u64)> {
++    let spec = value.strip_prefix("bytes=")?;
++    if spec.contains(',') || len == 0 {
++        return None;
++    }
++    let (start, end) = spec.split_once('-')?;
++    let (start, end) = match (start.trim(), end.trim()) {
++        ("", n) => {
++            let n: u64 = n.parse().ok()?;
++            (len.saturating_sub(n), len - 1)
++        }
++        (s, "") => (s.parse().ok()?, len - 1),
++        (s, e) => (s.parse().ok()?, e.parse::<u64>().ok()?.min(len - 1)),
++    };
++    (start <= end && start < len).then_some((start, end))
++}
++
++/// `GET /ota/{token}/app.ipa`
++pub async fn ipa(
++    State(state): State<AppState>,
++    UrlPath(token): UrlPath<String>,
++    headers: HeaderMap,
++) -> Response {
++    if !valid_token(&token) {
++        return StatusCode::NOT_FOUND.into_response();
++    }
++    let Ok(bytes) = tokio::fs::read(ota_dir(&state).join(format!("{token}.ipa"))).await else {
++        return (StatusCode::NOT_FOUND, "This build has expired. Sign the app again.")
++            .into_response();
++    };
++    let len = bytes.len() as u64;
++    let range = headers
++        .get(header::RANGE)
++        .and_then(|v| v.to_str().ok())
++        .and_then(|v| parse_range(v, len));
++
++    match range {
++        Some((start, end)) => (
++            StatusCode::PARTIAL_CONTENT,
++            [
++                (header::CONTENT_TYPE, "application/octet-stream".to_string()),
++                (header::ACCEPT_RANGES, "bytes".to_string()),
++                (header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}")),
++            ],
++            bytes[start as usize..=end as usize].to_vec(),
++        )
++            .into_response(),
++        None => (
++            [
++                (header::CONTENT_TYPE, "application/octet-stream"),
++                (header::ACCEPT_RANGES, "bytes"),
++            ],
++            bytes,
++        )
++            .into_response(),
++    }
++}
 diff --git a/src/server/scheduler/mod.rs b/src/server/scheduler/mod.rs
 index df7b7fb..c4be18f 100644
 --- a/src/server/scheduler/mod.rs
@@ -4619,9 +5138,18 @@ index df7b7fb..c4be18f 100644
              let db = db.clone();
              let job_id = job_id.clone();
 diff --git a/src/server/sideload/mod.rs b/src/server/sideload/mod.rs
-index c121a64..5d1ee7e 100644
+index c121a64..a0a667f 100644
 --- a/src/server/sideload/mod.rs
 +++ b/src/server/sideload/mod.rs
+@@ -451,7 +451,7 @@ pub async fn get_dev_session(
+     ))
+ }
+ 
+-fn create_ipa(app_path: &Path) -> anyhow::Result<Vec<u8>> {
++pub(crate) fn create_ipa(app_path: &Path) -> anyhow::Result<Vec<u8>> {
+     let app_name = app_path
+         .file_name()
+         .ok_or_else(|| anyhow::anyhow!("app_path has no filename"))?
 @@ -571,6 +571,13 @@ fn read_bundle_id_from_app(app_path: &Path) -> anyhow::Result<String> {
          .ok_or_else(|| anyhow::anyhow!("CFBundleIdentifier missing from Info.plist"))
  }
@@ -4708,10 +5236,10 @@ index d2356c2..ce8ca80 100644
  }
  
 diff --git a/style/main.scss b/style/main.scss
-index 9b0fd54..dac9db3 100644
+index 9b0fd54..d1a9994 100644
 --- a/style/main.scss
 +++ b/style/main.scss
-@@ -1,434 +1,2285 @@
+@@ -1,434 +1,2289 @@
 -// base
 -*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 -
@@ -6152,11 +6680,15 @@ index 9b0fd54..dac9db3 100644
 +  margin-left: auto;
 +}
 +
-+.mt-6{
-+  margin-top: 1.5rem;
++.mt-0\.5{
++  margin-top: 0.125rem;
 +}
  
 -  &:last-child { border-bottom: none; }
++.mt-6{
++  margin-top: 1.5rem;
++}
++
 +.block{
 +  display: block;
 +}
@@ -6177,13 +6709,11 @@ index 9b0fd54..dac9db3 100644
 +.inline-flex{
 +  display: inline-flex;
 +}
- 
--  .form-field { margin-bottom: 0; }
++
 +.table{
 +  display: table;
- }
- 
--.btn-mgmt-submit { align-self: flex-end; margin-bottom: 2px; }
++}
++
 +.grid{
 +  display: grid;
 +}
@@ -6203,29 +6733,31 @@ index 9b0fd54..dac9db3 100644
 +.h-11{
 +  height: 2.75rem;
 +}
-+
+ 
+-  .form-field { margin-bottom: 0; }
 +.h-2{
 +  height: 0.5rem;
-+}
-+
+ }
+ 
+-.btn-mgmt-submit { align-self: flex-end; margin-bottom: 2px; }
 +.h-2\.5{
 +  height: 0.625rem;
-+}
-+
-+.h-3\.5{
-+  height: 0.875rem;
 +}
  
 -.device-mgmt-expand {
 -  padding: 12px 0 4px;
 -  border-bottom: 1px solid var(--border);
-+.h-4{
-+  height: 1rem;
++.h-3\.5{
++  height: 0.875rem;
  }
  
 -// Card body helpers
 -.card-desc { color: var(--muted); font-size: 13px; margin-bottom: 12px; }
 -.form-msg   { margin-top: 8px; }
++.h-4{
++  height: 1rem;
++}
++
 +.h-5{
 +  height: 1.25rem;
 +}

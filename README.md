@@ -312,6 +312,32 @@ Tres cosas que el panel te enseña y conviene saber de antemano:
   tengas uno nuevo, súbelo y pulsa *Refresh* en la app: vuelve a firmar el IPA
   guardado.
 
+### Instalar desde Safari (sin que el servidor llegue al teléfono)
+
+Con un certificado elegido, el botón **Sign for Safari install** firma el IPA
+y deja un botón **Install on this iPhone**. Es el mismo mecanismo que usan las
+webs de firma (un enlace `itms-services://`): lo pulsas en Safari, iOS pregunta
+si quieres instalar la app y se la baja él solo. El servidor no abre ninguna
+conexión hacia el iPhone, así que no hacen falta ni la IP ni el emparejamiento.
+El IPA firmado se guarda 24 horas.
+
+iOS solo acepta ese enlace por **HTTPS con un certificado en el que confíe**, y
+el del Umbrel es de una CA privada. Por eso la app trae su propio Tailscale,
+que sirve el panel en `https://ipa-station.<tu-red>.ts.net` con certificado de
+Let's Encrypt, visible solo desde tus dispositivos:
+
+1. En [login.tailscale.com](https://login.tailscale.com) → *DNS*, activa
+   **HTTPS Certificates** si no lo estaba.
+2. En *Settings → Keys*, **Generate auth key** (de un solo uso vale).
+3. En Umbrel, ajustes de IPA Station → variable `TS_AUTHKEY`: pega la clave y
+   guarda. La app se reinicia y aparece un equipo `ipa-station` en tu red de
+   Tailscale. La clave solo se usa esa vez.
+4. En el iPhone, con Tailscale encendido, abre
+   `https://ipa-station.<tu-red>.ts.net` en Safari.
+
+Ese panel por Tailscale no pasa por el login de Umbrel: lo protege que solo
+tus dispositivos están en tu red de Tailscale.
+
 ---
 
 ## Estructura del proyecto

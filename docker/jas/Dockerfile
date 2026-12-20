@@ -139,6 +139,9 @@ RUN cd /src && git apply /tmp/jas-account-relogin.patch
 #     Las vistas llevan clases de Tailwind y style/main.scss es el CSS ya
 #     generado (aqui no hace falta Node): si se tocan las clases, se regenera
 #     con el comando que hay en la cabecera de style/tailwind.config.js.
+#   - Instalacion desde Safari (OTA): src/server/ota.rs firma con el
+#     certificado sin hablar con el iPhone y sirve /ota/<token>/manifest.plist
+#     y app.ipa, que es lo que baja iOS al abrir un enlace itms-services.
 # Va el ultimo porque se apoya en los tres de arriba.
 COPY patches/jas-custom-cert-redesign.patch /tmp/jas-custom-cert-redesign.patch
 RUN cd /src && git apply /tmp/jas-custom-cert-redesign.patch
